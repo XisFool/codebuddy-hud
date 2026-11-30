@@ -3,14 +3,14 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const https = require('https');
-const http = require('http');
-const { spawn } = require('child_process');
+const { getUpdateStatusPath } = require('./paths');
 
 const REPO_RAW_ROOT = 'https://raw.githubusercontent.com/XisFool/codebuddy-hud';
 const RELEASES_LATEST_URL = 'https://github.com/XisFool/codebuddy-hud/releases/latest';
 const LATEST_RELEASE_API_URL = 'https://api.github.com/repos/XisFool/codebuddy-hud/releases/latest';
 const FETCH_TIMEOUT_MS = 8000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_STATUS_FILE_BYTES = 64 * 1024;
 
 // Full semver decomposition used only for comparison. Accepts both `v`-prefixed
 // and bare forms; keeps the numeric triple plus the prerelease identifiers
@@ -114,7 +114,7 @@ function fetchText(url, options = {}, redirectCount = 0) {
     if (redirectCount > 5) {
       return reject(new Error(`Too many redirects fetching ${url}`));
     }
-    const client = url.startsWith('https') ? https : http;
+    const client = url.startsWith('https') ? require('https') : require('http');
     const headers = { 'User-Agent': 'codebuddy-hud-update-checker', ...(options.headers || {}) };
     const req = client.get(url, { headers }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
@@ -144,7 +144,7 @@ function fetchText(url, options = {}, redirectCount = 0) {
 // the tag without touching the rate-limited REST API.
 function fetchLatestTagVia302(url) {
   return new Promise((resolve, reject) => {
-    const client = url.startsWith('https') ? https : http;
+    const client = url.startsWith('https') ? require('https') : require('http');
     const req = client.get(url, {
       headers: { 'User-Agent': 'codebuddy-hud-update-checker' },
     }, (res) => {
@@ -220,6 +220,118 @@ function rawBaseForTag(tag) {
   return `${REPO_RAW_ROOT}/${encodeURIComponent(normalized)}`;
 }
 
+function stripLeadingV(version) {
+  return typeof version === 'string' ? version.trim().replace(/^v/, '') : '';
+}
+
+function readUpdateStatus(statusPath = getUpdateStatusPath()) {
+  if (!statusPath || typeof statusPath !== 'string') return null;
+  try {
+    const stat = fs.statSync(statusPath);
+    if (!stat.isFile() || stat.size > MAX_STATUS_FILE_BYTES) return null;
+    const parsed = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeUpdateStatus(data, statusPath = getUpdateStatusPath()) {
+  if (!statusPath || typeof statusPath !== 'string') return false;
+  const tmpPath = `${statusPath}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.mkdirSync(path.dirname(statusPath), { recursive: true });
+    fs.writeFileSync(tmpPath, JSON.stringify(data), { mode: 0o600 });
+    fs.renameSync(tmpPath, statusPath);
+    return true;
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    return false;
+  }
+}
+
+function isUpdateCheckDue(status, nowMs = Date.now()) {
+  if (!status || typeof status !== 'object' || !Number.isFinite(status.lastCheck)) {
+    return true;
+  }
+  return nowMs - status.lastCheck >= ONE_DAY_MS || nowMs < status.lastCheck;
+}
+
+function getAvailableUpdate(options = {}) {
+  const localVersionRaw = options.localVersion !== undefined ? options.localVersion : getLocalVersion();
+  const localVersion = stripLeadingV(localVersionRaw);
+  if (!localVersion) return null;
+
+  const statusPath = options.statusPath || getUpdateStatusPath();
+  const status = options.status !== undefined ? options.status : readUpdateStatus(statusPath);
+  if (!status || status.updateAvailable !== true) return null;
+
+  const cachedLocal = stripLeadingV(status.localVersion);
+  const latestVersion = stripLeadingV(status.latestVersion);
+  if (!cachedLocal || !latestVersion) return null;
+  if (cachedLocal !== localVersion) return null;
+  if (compareVersions(latestVersion, localVersion) <= 0) return null;
+
+  return {
+    updateAvailable: true,
+    latestVersion,
+    localVersion,
+  };
+}
+
+function stampUpdateCheck(nowMs = Date.now(), statusPath = getUpdateStatusPath()) {
+  const existing = readUpdateStatus(statusPath);
+  const next = {
+    lastCheck: nowMs,
+    updateAvailable: Boolean(existing && existing.updateAvailable === true),
+    localVersion: (existing && typeof existing.localVersion === 'string') ? existing.localVersion : null,
+    latestVersion: (existing && typeof existing.latestVersion === 'string') ? existing.latestVersion : null,
+  };
+  if (!writeUpdateStatus(next, statusPath)) return null;
+  return next;
+}
+
+async function checkForUpdatesInBackground(options = {}) {
+  const localVersionRaw = options.localVersion !== undefined ? options.localVersion : getLocalVersion();
+  const localVersion = stripLeadingV(localVersionRaw);
+  if (!localVersion) {
+    return { checked: false };
+  }
+
+  const statusPath = options.statusPath || getUpdateStatusPath();
+  const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+
+  try {
+    const latestTag = await resolveLatestTag(options);
+    if (typeof latestTag !== 'string' || !latestTag.trim()) {
+      throw new Error('Could not resolve the latest release tag.');
+    }
+    rawBaseForTag(latestTag);
+    const normalizedLatest = stripLeadingV(latestTag);
+    const hasUpdate = compareVersions(normalizedLatest, localVersion) > 0;
+    writeUpdateStatus({
+      lastCheck: now,
+      updateAvailable: hasUpdate,
+      localVersion,
+      latestVersion: normalizedLatest,
+    }, statusPath);
+    return {
+      checked: true,
+      updateAvailable: hasUpdate,
+      localVersion,
+      latestVersion: normalizedLatest,
+    };
+  } catch {
+    stampUpdateCheck(now, statusPath);
+    return { checked: false };
+  }
+}
+
 async function runUpdate(options = {}) {
   const localVersion = options.localVersion !== undefined ? options.localVersion : getLocalVersion();
   if (!localVersion) {
@@ -252,6 +364,13 @@ async function runUpdate(options = {}) {
   }
 
   if (compareVersions(latestTag, localVersion) <= 0) {
+    const normalizedLocal = stripLeadingV(localVersion);
+    writeUpdateStatus({
+      lastCheck: Date.now(),
+      updateAvailable: false,
+      localVersion: normalizedLocal,
+      latestVersion: normalizedLocal,
+    }, options.statusPath);
     return { ok: true, message: `Already up to date (v${localVersion}).`, latest: latestTag, local: localVersion };
   }
 
@@ -288,6 +407,7 @@ async function runUpdate(options = {}) {
   // --delay-start lets the parent process fully exit before bootstrap rewrites
   // the runtime directory; on Windows the just-running binary would otherwise
   // hold file locks on the files being replaced.
+  const { spawn } = require('child_process');
   const child = spawn(process.execPath, [tmpPath, '--delay-start'], {
     detached: true,
     stdio: 'inherit',
@@ -307,7 +427,16 @@ async function runUpdate(options = {}) {
   };
 }
 
+if (require.main === module) {
+  checkForUpdatesInBackground()
+    .catch(() => {})
+    .finally(() => {
+      process.exitCode = 0;
+    });
+}
+
 module.exports = {
+  ONE_DAY_MS,
   compareVersions,
   parseSemverDetail,
   getLocalVersion,
@@ -315,5 +444,11 @@ module.exports = {
   resolveLatestTag,
   fetchLatestTagVia302,
   rawBaseForTag,
+  readUpdateStatus,
+  writeUpdateStatus,
+  isUpdateCheckDue,
+  getAvailableUpdate,
+  stampUpdateCheck,
+  checkForUpdatesInBackground,
   runUpdate,
 };

@@ -302,6 +302,17 @@ async function install() {
       }
     }
 
+    // Clear stale update status cache so the next HUD frame drops the banner immediately.
+    try {
+      const { getUpdateStatusPath } = require(path.join(targetDir, 'runtime', 'paths.js'));
+      const updateStatusPath = getUpdateStatusPath();
+      if (fs.existsSync(updateStatusPath)) {
+        fs.rmSync(updateStatusPath, { force: true });
+      }
+    } catch {
+      // ignore cleanup failure for update status cache
+    }
+
     // Configure statusLine in settings.json
     const installerPath = path.join(targetDir, 'runtime', 'statusline-installer.js');
     const installer = require(installerPath);

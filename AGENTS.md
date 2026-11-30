@@ -20,7 +20,7 @@ runtime/bin/codebuddy-hud.js   入口；--setup/--status/--uninstall/--theme/--f
   ├ git.js / encoding.js / sanitize.js             环境探测与终端安全
   ├ paths.js / lang.js                             状态路径与 i18n
   ├ statusline-installer.js / settings-file.js     settings.json 原子写入、shim、技能挂载
-  ├ uninstall.js / update-checker.js               卸载清理、主动更新
+  ├ uninstall.js / update-checker.js               卸载清理、后台版本检测与主动更新
   ├ doctor.js / theme-selector.js / footer-mode.js 诊断、换肤、官方第 4 行底栏模式
   └ codebuddy-hud.config.json                      内置默认配置（theme/display/thresholds）
 tests/fixtures/*.json      3 个 payload fixture
@@ -53,7 +53,7 @@ node runtime/bin/codebuddy-hud.js --status
 9. **/clear**：宿主切换新 transcript；identity miss 即新会话，当前 payload 直接锚定新基线，Δ/⏱ 归零；无跨 identity handoff（旧机制已退役，存量由 uninstall 清理）。
 10. **/compact**：payload `current_usage` 取最近真实 API usage（跳过 compact），压缩后下一次响应前仍是旧值；HUD 读 transcript compact 摘要，旧 usage 时显示 `--` 等待。
 11. **宿主 5s 误杀**：宿主事件循环阻塞 ≥5s 时 timers 先于 close，已完成的 HUD 也会被判超时并清空状态栏；HUD 侧无法阻止。日志搜 `Status line command failed`；完整结论见 architecture §4。
-12. **技能与更新**：`--setup` 挂载 `skills/hud-config`（Junction/软链/复制三级降级），`--uninstall` 对称清理；`--update` 仅用户主动触发、渲染路径零网络，细节见 module-reference §21。
+12. **技能与更新**：`--setup` 挂载 `skills/hud-config`（Junction/软链/复制三级降级），`--uninstall` 对称清理；渲染主进程保持零网络阻塞与零 `child_process` 预加载，仅在正常 statusLine `stdout` 写出后按 24h TTL 节流 `detached` 派生后台检查子进程写 `codebuddy-hud-update-status.json`（`CODEBUDDY_HUD_NO_UPDATE_CHECK=1` 可禁用），细节见 module-reference §21。
 13. **Git**：Direct HEAD 零派生；`execFileSync` 免 shell（200ms）；10s 正缓存、无 HEAD 的 60s 失败负缓存、非 git 不派生；`child_process` 懒加载。细节见 module-reference §12。
 
 ## 提交与发布

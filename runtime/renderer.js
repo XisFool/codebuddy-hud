@@ -13,7 +13,7 @@ const { getRecentToolActivity, getTurnToolActivity, getTurnUsageMetrics, getSess
 const { getLogicalSessionCostData } = require('./session-stats');
 const { getI18n } = require('./lang');
 
-function renderHUD(cbData, config) {
+function renderHUD(cbData, config, options) {
   if (!cbData || !config) return '';
 
   // Normalize partial/hand-built configs: config.display and config.theme may be
@@ -116,6 +116,18 @@ function renderHUD(cbData, config) {
 
   if (disp.showVersion === true && cbData.version) {
     line1Parts.push(dim('v' + sanitizeTerminalText(cbData.version, 10)));
+  }
+
+  const updateInfo = options && options.updateInfo;
+  if (updateInfo && updateInfo.updateAvailable) {
+    const safeVersion = sanitizeTerminalText(
+      String(updateInfo.latestVersion || '').trim().replace(/^v/, ''),
+      24
+    ).replace(/^v+/, '');
+    if (safeVersion) {
+      const updateColor = (theme && theme.warning) || 'yellow';
+      line1Parts.push(color(`${glyphs.updateIcon || ''}v${safeVersion}`, updateColor));
+    }
   }
 
   lines.push(line1Parts.join(divider));

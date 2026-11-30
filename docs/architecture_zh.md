@@ -41,7 +41,7 @@
 │   lang.js · model-info.js · settings-file.js · statusline-installer.js   │
 │   theme-selector.js · footer-mode.js · doctor.js · session-stats.js      │
 │   transcript.js (逆向滑窗扫描与 SHA-256 增量遥测状态机) · uninstall.js   │
-│   update-checker.js (--update 版本解析与自举升级)                        │
+│   update-checker.js (24h 后台版本检测缓存与 --update 自举升级)            │
 │   renderer.js (3 行看板装配引擎) ──> renderer/ (format, diff, agents)    │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -65,7 +65,7 @@ graph TD
     Entry --> FooterMode["runtime/footer-mode.js"]
     Entry --> Installer["runtime/statusline-installer.js"]
     Entry --> Uninstall["runtime/uninstall.js"]
-    Entry --> UpdateChecker["runtime/update-checker.js (--update)"]
+    Entry --> UpdateChecker["runtime/update-checker.js"]
     Entry --> Paths["runtime/paths.js"]
     Entry --> Sanitize["runtime/sanitize.js"]
     Entry --> Lang["runtime/lang.js"]
@@ -157,12 +157,16 @@ sequenceDiagram
         Entry->>Stdin: process.stdin.destroy() (释放 libuv 句柄)
         Entry->>Engine: parseCodeBuddyInput(已收数据或空串)
     end
-    Entry->>Engine: loadConfig(cwd) 合并配置
-    Entry->>Renderer: renderHUD(cbData, config)
+    Entry->>Engine: loadConfig(cwd) 合并配置 & getAvailableUpdate() 读本地更新缓存
+    Entry->>Renderer: renderHUD(cbData, config, { updateInfo })
     Renderer->>Engine: getGitStatus() & getLogicalSessionCostData()
     Renderer->>Engine: getSessionUsageMetrics() & getTurnMetricsAndActivity()
     Renderer-->>Entry: 装配输出 ≤3 行 ANSI 看板字符串
     Entry->>Host: stdout.write(renderedOutput) (EPIPE 由 stdout.on('error') 静默捕获)
+    opt 正常 statusLine && 未设 NO_UPDATE_CHECK && 距上次检查 ≥24h
+        Entry->>Engine: stampUpdateCheck() 前置写入 lastCheck
+        Entry-)Engine: detached + unref + windowsHide 派生 update-checker.js 后台检查
+    end
 
     Entry->>Host: process.exitCode = 0 (libuv 事件循环自然排空退出)
     deactivate Entry

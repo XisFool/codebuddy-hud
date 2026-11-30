@@ -268,6 +268,13 @@ describe('bootstrap installer', () => {
     const settingsFile = path.join(testHome, 'settings.json');
     fs.mkdirSync(testHome, { recursive: true });
     fs.writeFileSync(settingsFile, JSON.stringify({}));
+    const staleUpdateStatus = path.join(testHome, 'codebuddy-hud-update-status.json');
+    fs.writeFileSync(staleUpdateStatus, JSON.stringify({
+      lastCheck: Date.now(),
+      updateAvailable: true,
+      localVersion: '0.0.1',
+      latestVersion: '9.9.9',
+    }));
 
     const savedEnv = {
       CODEBUDDY_HUD_DIR: process.env.CODEBUDDY_HUD_DIR,
@@ -287,6 +294,7 @@ describe('bootstrap installer', () => {
       const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
       assert.ok(settings.statusLine);
       assert.ok(settings.statusLine.command);
+      assert.equal(fs.existsSync(staleUpdateStatus), false, 'install should remove stale update status cache');
     } finally {
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k];

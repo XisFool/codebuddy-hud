@@ -14,7 +14,7 @@ import path from 'node:path';
 
 const BIN = fileURLToPath(new URL('../../runtime/bin/codebuddy-hud.js', import.meta.url));
 const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-entry-home-'));
-const TEST_ENV = { ...process.env, CODEBUDDY_HOME: TEST_HOME };
+const TEST_ENV = { ...process.env, CODEBUDDY_HOME: TEST_HOME, CODEBUDDY_HUD_NO_UPDATE_CHECK: '1' };
 const payload = JSON.stringify({
   model: { display_name: 'Hy4', id: 'hy4' },
   cwd: 'D:/code_sum/Github/codebuddy-cli-hud',
@@ -503,6 +503,118 @@ test('--setup parses --footer, validates upfront, and prompts interactive footer
     assert.equal(selectRes.code, 0, selectRes.err);
     assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).tui.statusLine, []);
   } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('renders Line 1 update badge when codebuddy-hud-update-status.json reports a newer version', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-entry-update-badge-'));
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(BIN, '..', '..', '..', 'package.json'), 'utf8'));
+    const statusPath = path.join(tempRoot, 'codebuddy-hud-update-status.json');
+    fs.writeFileSync(statusPath, JSON.stringify({
+      lastCheck: Date.now(),
+      updateAvailable: true,
+      localVersion: pkg.version,
+      latestVersion: '99.0.0',
+    }));
+    const env = {
+      ...process.env,
+      CODEBUDDY_HOME: tempRoot,
+      CODEBUDDY_HUD_FORCE_UNICODE: '1',
+      CODEBUDDY_HUD_NO_UPDATE_CHECK: '1',
+    };
+    const r = await run({ input: payload, env });
+    assert.equal(r.code, 0);
+    assert.equal(r.err, '');
+    const line1 = r.out.replace(/\x1b\[[0-9;]*m/g, '').split('\n')[0];
+    assert.match(line1, /\u27F3 v99\.0\.0$/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('statusLine render returns fast while detached child updates codebuddy-hud-update-status.json', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-entry-bg-update-'));
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    hits++;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ tag_name: 'v99.1.0' }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/release.json`;
+    const env = {
+      ...process.env,
+      CODEBUDDY_HOME: tempRoot,
+      CODEBUDDY_HUD_FORCE_ASCII: '1',
+      CODEBUDDY_HUD_LATEST_RELEASE_URL: url,
+    };
+    delete env.CODEBUDDY_HUD_NO_UPDATE_CHECK;
+
+    // First invocation: exits quickly without banner, pre-stamps lastCheck, spawns detached worker
+    const first = await run({ input: payload, env });
+    assert.equal(first.code, 0);
+    assert.equal(first.err, '');
+    assert.ok(first.elapsed < 1450, `first render took ${first.elapsed}ms`);
+    assert.ok(!first.out.includes('99.1.0'));
+
+    const statusPath = path.join(tempRoot, 'codebuddy-hud-update-status.json');
+    assert.ok(fs.existsSync(statusPath), 'lastCheck must be pre-stamped before spawn');
+    const preStamped = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
+    assert.equal(typeof preStamped.lastCheck, 'number');
+
+    // Poll until detached background worker completes writing updateAvailable: true
+    const deadline = Date.now() + 10000;
+    let finalStatus = null;
+    while (Date.now() < deadline) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
+        if (parsed && parsed.updateAvailable === true && parsed.latestVersion === '99.1.0') {
+          finalStatus = parsed;
+          break;
+        }
+      } catch {
+        // retry while atomic rename settles
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(finalStatus, 'background worker should update status file with 99.1.0');
+    assert.equal(hits, 1);
+
+    // Second invocation within 24h TTL: renders [UP] v99.1.0 and does not re-hit server
+    const second = await run({ input: payload, env });
+    assert.equal(second.code, 0);
+    assert.equal(second.err, '');
+    const line1 = second.out.replace(/\x1b\[[0-9;]*m/g, '').split('\n')[0];
+    assert.match(line1, /\[UP\] v99\.1\.0$/);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(hits, 1, '24h TTL must prevent a second background spawn');
+
+    // --status renders cached update badge without spawning background check
+    const statusRes = await run({ args: ['--status'], env });
+    assert.equal(statusRes.code, 0);
+    assert.equal(statusRes.err, '');
+    assert.match(statusRes.out.replace(/\x1b\[[0-9;]*m/g, '').split('\n')[0], /\[UP\] v99\.1\.0$/);
+    fs.rmSync(statusPath);
+    const statusNoCacheRes = await run({ args: ['--status'], env });
+    assert.equal(statusNoCacheRes.code, 0);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(fs.existsSync(statusPath), false, '--status must never spawn background update check');
+    assert.equal(hits, 1);
+
+    // Unwritable CODEBUDDY_HOME must skip spawning instead of looping on every render
+    const blockerHome = path.join(tempRoot, 'home-blocker');
+    fs.writeFileSync(blockerHome, 'not-a-dir');
+    const unwritableEnv = { ...env, CODEBUDDY_HOME: blockerHome };
+    const blockedRes = await run({ input: payload, env: unwritableEnv });
+    assert.equal(blockedRes.code, 0);
+    assert.equal(blockedRes.err, '');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(hits, 1, 'unwritable status path must abort spawn to prevent refresh storm');
+  } finally {
+    server.close();
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });

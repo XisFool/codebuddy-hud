@@ -2,6 +2,7 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
 const { parseCodeBuddyInput } = require('../parser');
 const { loadConfig } = require('../config');
 const { renderHUD } = require('../renderer');
@@ -51,13 +52,33 @@ function logError(err) {
   }
 }
 
+function maybeScheduleBackgroundUpdateCheck() {
+  try {
+    const { readUpdateStatus, isUpdateCheckDue, stampUpdateCheck } = require('../update-checker');
+    const status = readUpdateStatus();
+    if (!isUpdateCheckDue(status)) return;
+    if (!stampUpdateCheck()) return;
+    const { spawn } = require('child_process');
+    const checkerScript = path.join(__dirname, '..', 'update-checker.js');
+    const child = spawn(process.execPath, [checkerScript], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    // silently fail — never block exit or break statusLine rendering
+  }
+}
+
 // Render, then exit with code 0 WITHOUT calling process.exit(): stdout is a
 // pipe in statusLine mode, and pipe writes are asynchronous on POSIX, so an
 // immediate process.exit() can truncate the dashboard the host reads. Letting
 // the event loop drain flushes pending writes first. The 1500ms fallback timer
 // is unref'd and stdin is destroyed before rendering, so nothing keeps the
 // loop alive past the final write and the <1500ms contract still holds.
-function handleRender(rawStdin, unavailableReason) {
+function handleRender(rawStdin, unavailableReason, options = {}) {
   try {
     const cbData = parseCodeBuddyInput(rawStdin);
     if (!cbData) {
@@ -72,9 +93,19 @@ function handleRender(rawStdin, unavailableReason) {
     }
     const cwd = cbData && (cbData.cwd || (cbData.workspace && cbData.workspace.current_dir)) || process.cwd();
     const config = loadConfig(cwd);
-    const output = renderHUD(cbData, config);
+    let updateInfo = null;
+    try {
+      const { getAvailableUpdate } = require('../update-checker');
+      updateInfo = getAvailableUpdate();
+    } catch {
+      // silently degrade — cached update state must never break rendering
+    }
+    const output = renderHUD(cbData, config, { updateInfo });
     if (output) {
       process.stdout.write(output + '\n');
+    }
+    if (options && options.scheduleUpdateCheck === true && process.env.CODEBUDDY_HUD_NO_UPDATE_CHECK !== '1') {
+      maybeScheduleBackgroundUpdateCheck();
     }
   } catch (err) {
     logError(err);
@@ -278,7 +309,7 @@ if (args.includes('--version') || args.includes('-v')) {
     cost: { credits: 82.04, total_cost_usd: 0, total_duration_ms: 10020000, total_api_duration_ms: 4980000, total_lines_added: 1700, total_lines_removed: 161 },
     context_window: { total_input_tokens: 249000, total_output_tokens: 1100, context_window_size: 1000000, used_percentage: 25, current_usage: { input_tokens: 249000, output_tokens: 1100, cache_read_input_tokens: 241032, cache_creation_input_tokens: 0 } },
   });
-  handleRender(samplePayload);
+  handleRender(samplePayload, '', { scheduleUpdateCheck: false });
 } else if (args.includes('--update')) {
   (async () => {
     try {
@@ -308,7 +339,7 @@ if (args.includes('--version') || args.includes('-v')) {
       // stdin may never close (host keeps the pipe open) — it is the only
       // handle keeping the loop alive, so release it before rendering
       process.stdin.destroy();
-      handleRender(Buffer.concat(stdinChunks).toString('utf8'), 'stdin pipeline timeout');
+      handleRender(Buffer.concat(stdinChunks).toString('utf8'), 'stdin pipeline timeout', { scheduleUpdateCheck: true });
     }
   }, TIMEOUT_MS);
   timer.unref();
@@ -319,7 +350,7 @@ if (args.includes('--version') || args.includes('-v')) {
     if (totalStdinSize > MAX_STDIN_SIZE) {
       handled = true;
       clearTimeout(timer);
-      handleRender('', 'stdin payload exceeded 1MB');
+      handleRender('', 'stdin payload exceeded 1MB', { scheduleUpdateCheck: true });
       process.stdin.destroy();
       return;
     }
@@ -331,7 +362,11 @@ if (args.includes('--version') || args.includes('-v')) {
       handled = true;
       clearTimeout(timer);
       const rawStdin = Buffer.concat(stdinChunks).toString('utf8');
-      handleRender(rawStdin, rawStdin.trim() ? 'stdin payload was not valid JSON' : 'stdin closed with no data');
+      handleRender(
+        rawStdin,
+        rawStdin.trim() ? 'stdin payload was not valid JSON' : 'stdin closed with no data',
+        { scheduleUpdateCheck: true }
+      );
     }
   });
 
@@ -339,7 +374,7 @@ if (args.includes('--version') || args.includes('-v')) {
     if (!handled) {
       handled = true;
       clearTimeout(timer);
-      handleRender('', 'stdin read error');
+      handleRender('', 'stdin read error', { scheduleUpdateCheck: true });
     }
     // Same release as the timeout/oversize paths: a broken stream must not be
     // the handle that keeps the loop alive.

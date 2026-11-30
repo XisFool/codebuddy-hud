@@ -8,6 +8,7 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const {
+  ONE_DAY_MS,
   compareVersions,
   parseSemverDetail,
   getLocalVersion,
@@ -15,6 +16,12 @@ const {
   resolveLatestTag,
   fetchLatestTagVia302,
   rawBaseForTag,
+  readUpdateStatus,
+  writeUpdateStatus,
+  isUpdateCheckDue,
+  getAvailableUpdate,
+  stampUpdateCheck,
+  checkForUpdatesInBackground,
   runUpdate,
 } = require('../../runtime/update-checker.js');
 const repoPkg = require('../../package.json');
@@ -128,18 +135,34 @@ describe('update-checker', () => {
     }
   });
 
-  test('runUpdate reports up to date when latest is not newer', async () => {
+  test('runUpdate reports up to date when latest is not newer and clears stale update status', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-update-uptodate-'));
+    const statusPath = path.join(tmpDir, 'codebuddy-hud-update-status.json');
+    writeUpdateStatus({
+      lastCheck: 1000,
+      updateAvailable: true,
+      localVersion: repoPkg.version,
+      latestVersion: '9.9.9',
+    }, statusPath);
     const server = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ tag_name: `v${repoPkg.version}` }));
     });
     const port = await listen(server);
     try {
-      const result = await runUpdate({ latestReleaseUrl: `http://127.0.0.1:${port}/` });
+      const result = await runUpdate({
+        latestReleaseUrl: `http://127.0.0.1:${port}/`,
+        statusPath,
+      });
       assert.equal(result.ok, true);
       assert.match(result.message, new RegExp(`Already up to date \\(v${repoPkg.version}\\)`));
+      const saved = readUpdateStatus(statusPath);
+      assert.equal(saved.updateAvailable, false);
+      assert.equal(saved.localVersion, repoPkg.version);
+      assert.equal(saved.latestVersion, repoPkg.version);
     } finally {
       server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
@@ -276,6 +299,215 @@ describe('update-checker', () => {
       assert.match(result.message, /Could not download the updater script/);
     } finally {
       server.close();
+    }
+  });
+
+  test('readUpdateStatus and writeUpdateStatus handle atomic writes, corrupt JSON, and oversized files', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-status-rw-'));
+    try {
+      const statusPath = path.join(tmpDir, 'nested', 'codebuddy-hud-update-status.json');
+      assert.equal(readUpdateStatus(statusPath), null);
+
+      const sample = { lastCheck: 123456, updateAvailable: true, localVersion: '0.4.0', latestVersion: '0.5.0' };
+      assert.equal(writeUpdateStatus(sample, statusPath), true);
+      assert.deepEqual(readUpdateStatus(statusPath), sample);
+
+      fs.writeFileSync(statusPath, '{corrupt json');
+      assert.equal(readUpdateStatus(statusPath), null);
+
+      fs.writeFileSync(statusPath, JSON.stringify({ pad: 'x'.repeat(70 * 1024) }));
+      assert.equal(readUpdateStatus(statusPath), null);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('isUpdateCheckDue enforces 24h TTL and protects against clock rollback', () => {
+    const now = 1_750_000_000_000;
+    assert.equal(isUpdateCheckDue(null, now), true);
+    assert.equal(isUpdateCheckDue({}, now), true);
+    assert.equal(isUpdateCheckDue({ lastCheck: NaN }, now), true);
+    assert.equal(isUpdateCheckDue({ lastCheck: now - ONE_DAY_MS + 1 }, now), false);
+    assert.equal(isUpdateCheckDue({ lastCheck: now - ONE_DAY_MS }, now), true);
+    assert.equal(isUpdateCheckDue({ lastCheck: now + 60000 }, now), true);
+  });
+
+  test('getAvailableUpdate validates localVersion match and semver order', () => {
+    assert.deepEqual(
+      getAvailableUpdate({
+        localVersion: '0.4.0',
+        status: { lastCheck: 1, updateAvailable: true, localVersion: '0.4.0', latestVersion: 'v0.5.0' },
+      }),
+      { updateAvailable: true, latestVersion: '0.5.0', localVersion: '0.4.0' }
+    );
+    assert.equal(
+      getAvailableUpdate({
+        localVersion: '0.4.0',
+        status: { lastCheck: 1, updateAvailable: false, localVersion: '0.4.0', latestVersion: '0.5.0' },
+      }),
+      null
+    );
+    // Self-healing invalidation when localVersion changed (e.g. upgraded manually)
+    assert.equal(
+      getAvailableUpdate({
+        localVersion: '0.5.0',
+        status: { lastCheck: 1, updateAvailable: true, localVersion: '0.4.0', latestVersion: '0.5.0' },
+      }),
+      null
+    );
+    // latest <= local must not false-positive
+    assert.equal(
+      getAvailableUpdate({
+        localVersion: '0.5.0',
+        status: { lastCheck: 1, updateAvailable: true, localVersion: '0.5.0', latestVersion: '0.4.9' },
+      }),
+      null
+    );
+    assert.equal(
+      getAvailableUpdate({
+        localVersion: '0.5.0',
+        status: { lastCheck: 1, updateAvailable: true, localVersion: '0.5.0', latestVersion: '0.5.0' },
+      }),
+      null
+    );
+  });
+
+  test('stampUpdateCheck updates lastCheck while preserving existing update fields', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-stamp-'));
+    try {
+      const statusPath = path.join(tmpDir, 'codebuddy-hud-update-status.json');
+      const first = stampUpdateCheck(1000, statusPath);
+      assert.deepEqual(first, {
+        lastCheck: 1000,
+        updateAvailable: false,
+        localVersion: null,
+        latestVersion: null,
+      });
+
+      writeUpdateStatus({
+        lastCheck: 1000,
+        updateAvailable: true,
+        localVersion: '0.4.0',
+        latestVersion: '0.5.0',
+      }, statusPath);
+      const second = stampUpdateCheck(2000, statusPath);
+      assert.deepEqual(second, {
+        lastCheck: 2000,
+        updateAvailable: true,
+        localVersion: '0.4.0',
+        latestVersion: '0.5.0',
+      });
+      assert.deepEqual(readUpdateStatus(statusPath), second);
+
+      // Returns null instead of fabricating success when the directory is unwritable
+      const blocker = path.join(tmpDir, 'file-blocker');
+      fs.writeFileSync(blocker, 'not-a-dir');
+      assert.equal(stampUpdateCheck(3000, path.join(blocker, 'codebuddy-hud-update-status.json')), null);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('checkForUpdatesInBackground handles new version, up-to-date, invalid tag, and network failure', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-bg-check-'));
+    const statusPath = path.join(tmpDir, 'codebuddy-hud-update-status.json');
+    let mode = 'newer';
+    const server = http.createServer((req, res) => {
+      if (mode === 'newer') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ tag_name: 'v0.9.0' }));
+      } else if (mode === 'same') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ tag_name: 'v0.4.0' }));
+      } else if (mode === 'invalid') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ tag_name: 'v1.0.0:bad' }));
+      } else {
+        res.writeHead(500).end();
+      }
+    });
+    const port = await listen(server);
+    const url = `http://127.0.0.1:${port}/release.json`;
+
+    try {
+      // Missing localVersion -> { checked: false }
+      assert.deepEqual(await checkForUpdatesInBackground({ localVersion: null, statusPath }), { checked: false });
+
+      // Newer version available -> stores stripped latestVersion and updateAvailable: true
+      const newerRes = await checkForUpdatesInBackground({
+        latestReleaseUrl: url,
+        localVersion: '0.4.0',
+        statusPath,
+        nowMs: 10000,
+      });
+      assert.deepEqual(newerRes, {
+        checked: true,
+        updateAvailable: true,
+        localVersion: '0.4.0',
+        latestVersion: '0.9.0',
+      });
+      assert.deepEqual(readUpdateStatus(statusPath), {
+        lastCheck: 10000,
+        updateAvailable: true,
+        localVersion: '0.4.0',
+        latestVersion: '0.9.0',
+      });
+
+      // Network failure -> refreshes lastCheck and preserves existing updateAvailable/latestVersion
+      mode = 'fail';
+      const failRes = await checkForUpdatesInBackground({
+        latestReleaseUrl: url,
+        localVersion: '0.4.0',
+        statusPath,
+        nowMs: 20000,
+      });
+      assert.deepEqual(failRes, { checked: false });
+      assert.deepEqual(readUpdateStatus(statusPath), {
+        lastCheck: 20000,
+        updateAvailable: true,
+        localVersion: '0.4.0',
+        latestVersion: '0.9.0',
+      });
+
+      // Invalid tag -> refreshes lastCheck and preserves existing state
+      mode = 'invalid';
+      const invalidRes = await checkForUpdatesInBackground({
+        latestReleaseUrl: url,
+        localVersion: '0.4.0',
+        statusPath,
+        nowMs: 30000,
+      });
+      assert.deepEqual(invalidRes, { checked: false });
+      assert.deepEqual(readUpdateStatus(statusPath), {
+        lastCheck: 30000,
+        updateAvailable: true,
+        localVersion: '0.4.0',
+        latestVersion: '0.9.0',
+      });
+
+      // Up-to-date -> clears updateAvailable
+      mode = 'same';
+      const sameRes = await checkForUpdatesInBackground({
+        latestReleaseUrl: url,
+        localVersion: '0.4.0',
+        statusPath,
+        nowMs: 40000,
+      });
+      assert.deepEqual(sameRes, {
+        checked: true,
+        updateAvailable: false,
+        localVersion: '0.4.0',
+        latestVersion: '0.4.0',
+      });
+      assert.deepEqual(readUpdateStatus(statusPath), {
+        lastCheck: 40000,
+        updateAvailable: false,
+        localVersion: '0.4.0',
+        latestVersion: '0.4.0',
+      });
+    } finally {
+      server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

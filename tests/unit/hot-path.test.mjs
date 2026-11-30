@@ -45,6 +45,37 @@ test('loading the render hot path does not require child_process', () => {
   }
 });
 
+test('loading renderer and update-checker status readers does not require child_process or network stacks', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-hot-path-update-'));
+  try {
+    const script = `
+      const Module = require('module');
+      const originalLoad = Module._load;
+      const loaded = [];
+      Module._load = function (request) {
+        if (['child_process', 'node:child_process', 'http', 'node:http', 'https', 'node:https'].includes(request)) {
+          loaded.push(request);
+        }
+        return originalLoad.apply(this, arguments);
+      };
+      require('./runtime/renderer');
+      const { getAvailableUpdate, readUpdateStatus, isUpdateCheckDue } = require('./runtime/update-checker');
+      const status = readUpdateStatus();
+      isUpdateCheckDue(status);
+      getAvailableUpdate();
+      process.stdout.write(JSON.stringify({ loaded }));
+    `;
+    const res = runChild(script, {
+      CODEBUDDY_HOME: home,
+      CODEBUDDY_HUD_FORCE_UNICODE: '1',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout), { loaded: [] });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('git status spawn bypasses the shell on win32', { skip: process.platform !== 'win32' }, () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-hot-path-'));
   try {

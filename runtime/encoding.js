@@ -152,7 +152,7 @@ function selectGlyphs(useNerdFonts, unicodeSupported) {
       bar: '\u2588', empty: '\u2591', vbar: '\u2502', hbar: '\u2500', ellipsis: '\u2026', dot: '\u00B7',
       agentIcon: '\uDB80\uDC8B ', taskIcon: '\uF00C ', diffIcon: '\uF440 ',
       tokenIcon: '\uDB82\uDEA9 ', ctxIcon: '\uDB83\uDD10 ', modelIcon: '',
-      clockIcon: '\uDB81\uDD54 ', costIcon: '',
+      clockIcon: '\uDB81\uDD54 ', costIcon: '', updateIcon: '\u27F3 ',
       activeIcon: '\u25D0 ', queueIcon: '\u25B8 ', doneIcon: '\uF00C ',
       effortIcons: {
         low: '\u25CB ',
@@ -169,7 +169,7 @@ function selectGlyphs(useNerdFonts, unicodeSupported) {
       bar: '\u2588', empty: '\u2591', vbar: '\u2502', hbar: '\u2500', ellipsis: '\u2026', dot: '\u00B7',
       agentIcon: '\u25D0 ', taskIcon: '\u2713 ', diffIcon: '\u0394 ',
       tokenIcon: '', ctxIcon: '', modelIcon: '',
-      clockIcon: '\u23F1 ', costIcon: '',
+      clockIcon: '\u23F1 ', costIcon: '', updateIcon: '\u27F3 ',
       activeIcon: '\u25D0 ', queueIcon: '\u25B8 ', doneIcon: '\u2713 ',
       effortIcons: {
         low: '\u25CB ',
@@ -185,7 +185,7 @@ function selectGlyphs(useNerdFonts, unicodeSupported) {
     bar: '#', empty: '-', vbar: '|', hbar: '-', ellipsis: '...', dot: '.',
     agentIcon: '[A] ', taskIcon: '[T] ', diffIcon: '[D] ',
     tokenIcon: '', ctxIcon: '', modelIcon: '',
-    clockIcon: '[t] ', costIcon: '',
+    clockIcon: '[t] ', costIcon: '', updateIcon: '[UP] ',
     activeIcon: '[A] ', queueIcon: '[Q] ', doneIcon: '[T] ',
     effortIcons: {
       low: '',

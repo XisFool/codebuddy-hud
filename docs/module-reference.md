@@ -179,13 +179,16 @@ export const THEME_PRESETS: Record<string, ThemePreset>;
 ```typescript
 export function renderHUD(
   cbData: CodeBuddyPayload | null,
-  config: ResolvedConfig
+  config: ResolvedConfig,
+  options?: {
+    updateInfo?: { updateAvailable: boolean; latestVersion: string; localVersion: string } | null;
+  }
 ): string;
 ```
-> **说明**：必须传入完整解析后的 `config` 配置对象。当 `config` 省略或未提供时，渲染器首行守卫将直接返回空字符串 `''`。
+> **说明**：必须传入完整解析后的 `config` 配置对象。当 `config` 省略或未提供时，渲染器首行守卫将直接返回空字符串 `''`。可选参数 `options.updateInfo` 用于在 Line 1 末尾渲染新版本提示徽章。
 
 ### 3 行输出排版规范
-- **Line 1 (Identity)**: `[ModelName] [EffortIcon][EffortLabel] │ [Branch*] │ [Workspace] │ [Permission]`（模型名称加粗；权限模式统一使用标准 16 色高亮紫 `brightPurple`；ASCII 模式下图标为空，仅保留级别文本）
+- **Line 1 (Identity)**: `[ModelName] [EffortIcon][EffortLabel] │ [Branch*] │ [Workspace] │ [Permission] │ [vVersion] │ [⟳ vX.Y.Z]`（模型名称加粗；权限模式统一使用标准 16 色高亮紫 `brightPurple`；ASCII 模式下 effort 图标为空，仅保留级别文本；检测到新版本时在最末以 `theme.warning` 渲染 `⟳ vX.Y.Z`，ASCII 降级为 `[UP] vX.Y.Z`）
 - **Line 2 (Tokens)**: `Context Token 249k/1M [███░░░░░░░] 25% │ out 1.1k │ cache 96.8%`；Context Token 标题加粗，占用分子支持高缓存扣减还原与防翻倍仲裁；compact 压缩后若宿主仍提供旧 usage，则显示等待提示与 `--` 占位。
 - **Line 3 (Diff/Cost/Tools)**: `Δ +1.7k -161 │ 82.04 credits │ ⏱ 2h47m │ ◐ Edit: parser.js  ✓ Read ×3  ✓ Grep ×2` (全空自动隐藏)；其中 `82.04 credits` 为 `--status` 演示样本，真实宿主 payload `cost` 不含 `credits`。
 
@@ -458,7 +461,7 @@ export function sanitizeTerminalText(text: any, maxLen?: number): string;
 - `getErrorLogPath(): string`: 返回 `codebuddy-hud-error.log` 路径。
 - `getCacheStatePath(): string`: 返回 `codebuddy-hud-cache-state.json` 路径。
 - `getCreditStatePath(): string`: 存量清理接口——返回旧版 `codebuddy-hud-credit-state.json` 路径。Credits 遥测已整体迁移至 usage checkpoint，仅供 uninstall 清理历史文件。
-- `getUpdateStatusPath(): string`: 存量清理接口——返回旧版 `codebuddy-hud-update-status.json` 路径。遵循渲染路径零网络契约已整体退役，仅供 uninstall 清理历史文件。
+- `getUpdateStatusPath(): string`: 返回 `codebuddy-hud-update-status.json` 路径，存储后台 24 小时版本检查缓存状态（渲染阶段只读校验，`--update` / `bootstrap.js` / `uninstall.js` 同步刷新或清理）。
 - `getGitCachePath(): string`: 返回 `codebuddy-hud-git-cache.json` 路径。
 - `getTranscriptUsageStateDir(): string`: 返回 `codebuddy-hud-usage-state/` 目录。
 - `getTranscriptUsageStatePath(transcriptPath: string): string`: 按 transcript 绝对路径 SHA-256 哈希隔离的增量遥测 checkpoint 路径。
@@ -472,6 +475,16 @@ export function sanitizeTerminalText(text: any, maxLen?: number): string;
 - `normalizePlatformPath(p: string): string`: 平台感知路径归一化——Windows 下 resolve 后整体小写（消除盘符 `d:`/`D:` 哈希分裂），POSIX 保留大小写语义。
 
 ### 状态文件落盘格式与持久化契约
+
+- `codebuddy-hud-update-status.json` (后台版本检测缓存，原子写入 `0o600`):
+```json
+{
+  "lastCheck": 1732934400000,
+  "updateAvailable": true,
+  "localVersion": "0.3.2",
+  "latestVersion": "0.3.6"
+}
+```
 
 - `codebuddy-hud-session-state/<identity-sha256>.json` (会话基线与 /clear 重置信号状态):
 ```json
@@ -652,12 +665,13 @@ export function stripBinDirFromUserPath(rawPath: string, binDir: string): { chan
 
 ---
 
-## 21. `runtime/update-checker.js` — 用户主动更新与版本解析
+## 21. `runtime/update-checker.js` — 后台版本检测与自举升级
 
-**职责：** 为 `--update` 命令提供版本解析、比较与自举升级能力。是「渲染路径零网络」契约下唯一的联网入口：仅在用户显式调用 `--update` 时发起请求，无后台巡逻、无状态文件写入、无状态栏提示元素。
+**职责：** 为正常 statusLine 渲染提供零阻塞本地缓存读取与 24 小时 TTL 后台探测能力，并为 `--update` 命令提供版本解析、比较与自举升级能力。同步渲染路径保持零网络与零 `child_process` 预加载（`https`、`http`、`child_process` 均按需懒加载）；仅在正常 stdin statusLine `stdout` 写出后且距上次检查超过 24 小时（且未设 `CODEBUDDY_HUD_NO_UPDATE_CHECK=1`）时，才以 `detached + unref + windowsHide` 派生后台子进程执行 `checkForUpdatesInBackground()`，并将结果原子落盘至 `codebuddy-hud-update-status.json`。
 
 ### 接口定义
 ```typescript
+export const ONE_DAY_MS: number; // 24 * 60 * 60 * 1000
 export function parseSemverDetail(v: string): { numbers: [number, number, number], prerelease: string[] };
 export function compareVersions(v1: string, v2: string): -1 | 0 | 1;
 export function getLocalVersion(): string | null;
@@ -665,15 +679,24 @@ export function getReleaseVersion(release: object): string | null;
 export async function resolveLatestTag(options?: object): Promise<string>;
 export function fetchLatestTagVia302(url: string): Promise<string>;
 export function rawBaseForTag(tag: string): string;
+export function readUpdateStatus(statusPath?: string): object | null;
+export function writeUpdateStatus(data: object, statusPath?: string): boolean;
+export function isUpdateCheckDue(status: object | null, nowMs?: number): boolean;
+export function getAvailableUpdate(options?: object): { updateAvailable: true, latestVersion: string, localVersion: string } | null;
+export function stampUpdateCheck(nowMs?: number, statusPath?: string): object | null;
+export async function checkForUpdatesInBackground(options?: object): Promise<{ checked: boolean, updateAvailable?: boolean, localVersion?: string, latestVersion?: string }>;
 export async function runUpdate(options?: object): Promise<{ ok: boolean, message: string, latest?: string, local?: string, bootstrapPath?: string }>;
 ```
 
 ### 关键契约
+- **热路径零网络与懒加载**：`https`、`http`、`child_process` 均延后到实际发请求或派生子进程时加载；`getAvailableUpdate()` / `readUpdateStatus()` 仅同步读取本地缓存（上限 64 KiB），不触网也不加载 `child_process`。
+- **24h 节流与自愈校验**：主进程在派生后台检查前先通过 `stampUpdateCheck()` 原子写入 `lastCheck`（保留已有 `updateAvailable`/`latestVersion`/`localVersion`）防止并发雪崩；后台检查无论成功或失败均刷新 `lastCheck`（失败时保留原状态），实现统一 24 小时冷却；`latestVersion` 去掉前导 `v` 存储，渲染读取通过 `getAvailableUpdate()` 核对 `status.localVersion === currentLocalVersion && compareVersions(status.latestVersion, currentLocalVersion) > 0`，手动升级后旧缓存自动失效。
+- **升级后即时清理**：`runUpdate()` 判定已是最新时同步刷新状态文件为 `updateAvailable: false`；`scripts/bootstrap.js` 完成 `targetDir` 原子替换后删除旧状态文件；`--status` 会读取本地缓存展示提示但**不**派生后台检查。
 - **tag 单一形态**：`resolveLatestTag` 返回 GitHub 原始 ref（trim 后原样返回），下载 URL、子进程 `CODEBUDDY_HUD_VERSION`、比较与消息全程原样使用（`compareVersions` 自兼容 `v` 前缀）——不存在第二种归一化形态，结构上杜绝混用导致的 raw 404 与双前缀。
 - **getLocalVersion**：读 runtime 上级 `package.json`；不可读返回 `null`（不伪造版本），此时 `runUpdate` 提示重跑安装脚本。
 - **tag 解析三级策略（resolveLatestTag）**：显式 `CODEBUDDY_HUD_LATEST_RELEASE_URL`（兼容旧名 `CODEBUDDY_HUD_REMOTE_PKG_URL`）→ `github.com/releases/latest` 302 Location（免 API 限流）→ `api.github.com` REST 兜底（仅直连 host 附带 `GITHUB_TOKEN/GH_TOKEN`，镜像不带）；超时 8s。
 - **白名单校验（rawBaseForTag）**：tag 必须匹配 `^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$` 才允许拼入下载 URL，拒绝路径注入。
-- **环境变量**：`CODEBUDDY_HUD_MIRROR`（镜像前缀，语义与 bootstrap.js 一致：镜像候选优先、直连兜底）、`CODEBUDDY_HUD_BOOTSTRAP_URL`（覆盖 bootstrap 下载源）、`CODEBUDDY_HUD_VERSION`（派生子进程时钉住 tag，bootstrap 免二次解析）、`CODEBUDDY_HUD_LATEST_RELEASE_URL`（兼容旧名 `CODEBUDDY_HUD_REMOTE_PKG_URL`，覆盖 Latest Release 查询 URL）。
+- **环境变量**：`CODEBUDDY_HUD_NO_UPDATE_CHECK`（设为 `1` 时禁用 statusLine 渲染后的后台检查派发）、`CODEBUDDY_HUD_MIRROR`（镜像前缀，语义与 bootstrap.js 一致：镜像候选优先、直连兜底）、`CODEBUDDY_HUD_BOOTSTRAP_URL`（覆盖 bootstrap 下载源）、`CODEBUDDY_HUD_VERSION`（派生子进程时钉住 tag，bootstrap 免二次解析）、`CODEBUDDY_HUD_LATEST_RELEASE_URL`（兼容旧名 `CODEBUDDY_HUD_REMOTE_PKG_URL`，覆盖 Latest Release 查询 URL）。
 - **自举升级流程（runUpdate）**：解析原始 ref 并预校验 tag 形态（畸形即失败，不落入假 "up to date"）→ 落后判定（`compareVersions > 0`，自兼容 `v` 前缀）→ 下载该原始 ref 的 `scripts/bootstrap.js` 至 `os.tmpdir()` → detached 派生 `node <tmp> --delay-start`（`stdio: 'inherit'`，`windowsHide`，`CODEBUDDY_HUD_VERSION` 钉原始 ref）；bootstrap 延迟 1s 等父进程完全退出后再原子重装 runtime，规避 Windows 文件锁。`--update` 分支恒 `exit 0`，失败信息走 stderr。
 
 ---

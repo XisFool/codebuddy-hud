@@ -489,3 +489,61 @@ describe('effort label injection defence (hard constraint 5)', () => {
     assert.ok(!underflowOut.includes('-20%'), 'underflow must not display negative percentage');
   });
 });
+
+describe('renderHUD — Line 1 update badge', () => {
+  it('renders Unicode ⟳ vX.Y.Z and ASCII [UP] vX.Y.Z using theme.warning and divider at the end of Line 1', () => {
+    const unicodeConfig = {
+      ...defaultConfig,
+      display: { ...defaultConfig.display, unicode: true, showVersion: true },
+    };
+    const asciiConfig = {
+      ...defaultConfig,
+      display: { ...defaultConfig.display, unicode: false, showVersion: true },
+    };
+    const updateInfo = { updateAvailable: true, latestVersion: '0.9.5', localVersion: '0.4.0' };
+
+    const unicodeLine1 = renderHUD(fullPayload, unicodeConfig, { updateInfo }).split('\n')[0];
+    assert.ok(unicodeLine1.includes('\x1b[33m\u27F3 v0.9.5\x1b[0m'), unicodeLine1);
+    assert.ok(unicodeLine1.endsWith('\x1b[33m\u27F3 v0.9.5\x1b[0m'), unicodeLine1);
+    assert.ok(unicodeLine1.includes('\x1b[2mv2.95.1\x1b[0m  \x1b[90m\u2502\x1b[0m  \x1b[33m\u27F3 v0.9.5\x1b[0m'), unicodeLine1);
+
+    const asciiLine1 = renderHUD(fullPayload, asciiConfig, { updateInfo }).split('\n')[0];
+    assert.ok(asciiLine1.includes('\x1b[33m[UP] v0.9.5\x1b[0m'), asciiLine1);
+    assert.ok(asciiLine1.endsWith('\x1b[33m[UP] v0.9.5\x1b[0m'), asciiLine1);
+    assert.ok(asciiLine1.includes('\x1b[2mv2.95.1\x1b[0m  \x1b[90m|\x1b[0m  \x1b[33m[UP] v0.9.5\x1b[0m'), asciiLine1);
+  });
+
+  it('respects custom theme.warning color for update badge', () => {
+    const customConfig = {
+      ...defaultConfig,
+      theme: { ...defaultConfig.theme, warning: 'brightRed' },
+      display: { ...defaultConfig.display, unicode: false },
+    };
+    const line1 = renderHUD(fullPayload, customConfig, {
+      updateInfo: { updateAvailable: true, latestVersion: 'v1.2.3', localVersion: '0.4.0' },
+    }).split('\n')[0];
+    assert.ok(line1.includes('\x1b[91m[UP] v1.2.3\x1b[0m'), line1);
+    assert.ok(!line1.includes('vv1.2.3'), line1);
+  });
+
+  it('sanitizes control characters and ANSI sequences in latestVersion', () => {
+    const line1 = renderHUD(fullPayload, defaultConfig, {
+      updateInfo: { updateAvailable: true, latestVersion: 'v\x1b[31m1.2.3\x1b]0;PWNED\x07\u202e', localVersion: '0.4.0' },
+    }).split('\n')[0];
+    assert.ok(!line1.includes('\x1b]0;PWNED'), 'OSC sequence must be stripped');
+    assert.ok(!line1.includes('\x1b[31m'), 'raw SGR sequence must be stripped');
+    assert.ok(!line1.includes('\u202e'), 'Bidi override must be stripped');
+    assert.ok(line1.includes('[UP] v1.2.3'), line1);
+  });
+
+  it('hides update badge when updateInfo is absent or updateAvailable is false', () => {
+    const outNone = renderHUD(fullPayload, defaultConfig).split('\n')[0];
+    const outFalse = renderHUD(fullPayload, defaultConfig, {
+      updateInfo: { updateAvailable: false, latestVersion: '9.9.9', localVersion: '0.4.0' },
+    }).split('\n')[0];
+    assert.ok(!outNone.includes('[UP]'), outNone);
+    assert.ok(!outNone.includes('\u27F3'), outNone);
+    assert.ok(!outFalse.includes('[UP]'), outFalse);
+    assert.ok(!outFalse.includes('9.9.9'), outFalse);
+  });
+});

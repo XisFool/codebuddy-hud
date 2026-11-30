@@ -39,7 +39,7 @@
 │   lang.js · model-info.js · settings-file.js · statusline-installer.js   │
 │   theme-selector.js · footer-mode.js · doctor.js · session-stats.js      │
 │   transcript.js (sliding-window telemetry & SHA-256 checkpoint) · uninstall.js│
-│   update-checker.js (--update version resolution & self-upgrade)          │
+│   update-checker.js (24h background version cache & --update self-upgrade) │
 │   renderer.js (3-line layout engine) ──> renderer/ (format, diff, agents) │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -63,7 +63,7 @@ graph TD
     Entry --> FooterMode["runtime/footer-mode.js"]
     Entry --> Installer["runtime/statusline-installer.js"]
     Entry --> Uninstall["runtime/uninstall.js"]
-    Entry --> UpdateChecker["runtime/update-checker.js (--update)"]
+    Entry --> UpdateChecker["runtime/update-checker.js"]
     Entry --> Paths["runtime/paths.js"]
     Entry --> Sanitize["runtime/sanitize.js"]
     Entry --> Lang["runtime/lang.js"]
@@ -155,12 +155,16 @@ sequenceDiagram
         Entry->>Stdin: process.stdin.destroy() (releases libuv handle)
         Entry->>Engine: parseCodeBuddyInput(collected data or empty string)
     end
-    Entry->>Engine: loadConfig(cwd)
-    Entry->>Renderer: renderHUD(cbData, config)
+    Entry->>Engine: loadConfig(cwd) & getAvailableUpdate() (local cache only)
+    Entry->>Renderer: renderHUD(cbData, config, { updateInfo })
     Renderer->>Engine: getGitStatus() & getLogicalSessionCostData()
     Renderer->>Engine: getSessionUsageMetrics() & getTurnMetricsAndActivity()
     Renderer-->>Entry: Assembles ≤3 lines of ANSI text
     Entry->>Host: stdout.write(renderedOutput) (EPIPE safely suppressed)
+    opt normal statusLine && !NO_UPDATE_CHECK && check due (≥24h)
+        Entry->>Engine: stampUpdateCheck() pre-writes lastCheck
+        Entry-)Engine: detached + unref + windowsHide spawn update-checker.js
+    end
 
     Entry->>Host: process.exitCode = 0 (libuv event loop natural drain)
     deactivate Entry
