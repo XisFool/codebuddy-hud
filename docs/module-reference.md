@@ -103,7 +103,7 @@ export function extractCostData(cbData: CodeBuddyPayload): {
 export function num(val: any): number;
 ```
 
-> **Token 占用还原与仲裁**：`input_tokens` 被宿主扣减为 0 时（DeepSeek 等把 miss 记为 creation），`extractTokenData` 以 `combined = rawInput + cacheRead + cacheCreation` 还原总占用（与 `used_percentage` 同基底）；未扣减提示词与缓存并存时，比对 `combined` 与 `rawInput` 相对 `used_percentage` 理论占用的残差距离仲裁，防止翻倍。该还原值同时供 `session-stats.js` 作 /clear 信号（与 Line 2 同源）。
+> **Token 占用还原与仲裁**：`combined = input_tokens + cache_read_input_tokens + cache_creation_input_tokens`。在合计为正且未超过已知窗口时，原始输入为 0 即取合计；原始输入为正则比较两者与百分比推算值的距离。已知窗口为 100、`used_percentage=105`、原始输入 25、缓存读取 80 时，HUD 保留 25。Line 2 与 `/clear` 检测共用此函数。
 
 ### 数据结构 Shape
 ```javascript
@@ -224,7 +224,7 @@ export function sumCachedTokens(details?: Array<{ cached_tokens?: number }>): nu
 
 ## 6. `runtime/renderer/diff-render.js` — 代码变更、Credits 与耗时渲染
 
-**职责：** 装配 Line 3 代码增删指标、累计实际 Credits 扣费与耗时。
+**职责：** 装配 Line 3 代码增删指标、transcript 中已识别的累计 Credits与耗时。
 
 ### 接口定义
 ```typescript
@@ -345,8 +345,10 @@ export function getTurnMetricsAndActivity(
 设计动机见 [architecture §5.1 与 §5.4](architecture_zh.md#51-逆向滑窗遥测扫描-transcriptjs)。
 
 - `getTurnMetricsAndActivity()` 共享本轮 usage 与工具活动的一次逆向扫描；回扫自 EOF 向前，滑窗边界切断的 JSONL 行跨块拼装，遇到最近的 `role: 'user'` 即停；超出 `MAX_TURN_SCAN_LINES` / `MAX_TOTAL_BYTES` 时止于最近调用，口径变为 `sum(hitTokens) / sum(promptTokens)`。
-- Cache 字段优先级：`rawUsage.prompt_tokens` 有效时取 `prompt_cache_hit_tokens` → `prompt_tokens_details.cached_tokens` → `cached_tokens` → 0；否则 `usage.inputTokens` 有效时取 `sum(usage.inputTokensDetails[].cached_tokens)`。
+- Cache 字段优先级：`rawUsage.prompt_tokens` 有效时取 `prompt_cache_hit_tokens` → `prompt_tokens_details.cached_tokens` → `cached_tokens` → 0；否则 `usage.inputTokens` 有效时取 `sum(usage.inputTokensDetails[].cached_tokens)`。有分母但缺少可识别的命中明细时按 0 计入。
+- v2.188.0 对照样例：原始 prompt 为 100、`cache_read_input_tokens=0`、`prompt_cache_hit_tokens=80`、`prompt_cache_miss_tokens=20` 时，宿主 statusLine 给出读取 80、创建 0、剩余输入 20。若只提供 `prompt_tokens=100` 和 `cache_read_input_tokens=80`，宿主仍识别 80 个缓存命中 token，HUD 则计为 0/100。
 - 会话 Credits 另用前向 checkpoint 扫描（状态 schema 见 §15），分块循环预算 100ms，从 `offset` 续读，未写完的尾行不提交。`complete: false` 表示预算耗尽、短读或尾行未完成：累计值与调用数为 `null`，checkpoint 仍可续扫；渲染层隐藏 Credits，禁止 payload 兜底。
+- `complete: true` 表示已扫至文件末尾。HUD 逐条累加 `providerData.rawUsage.credit`。v2.188.0 宿主历史汇总还读取 `credit-usage` 的 `providerData.credit`，并按请求及消息或阶段标识去重。用合成 JSONL 对照两种算法：模型消费 1 加生成工具阶段消费 2，宿主汇总为 3、HUD 为 1；同一请求和消息的消费 1 出现两次，宿主为 1、HUD 为 2。
 - `contextStatus`：`/compact` 产生压缩摘要而宿主尚未返回新 usage 时为 `stale`；判据见下。
 
 ### 核心状态机与双向遥测匹配机制（内部辅助实现，未在 module.exports 导出）
@@ -393,7 +395,7 @@ export const SESSION_STATS_VERSION: number;
 - 同一 transcript 的 `session_id` 变化、transcript 物理截断（本次正整数 size 小于上次有效记录），或宿主显式 `clear_signal` / `is_clear`；
 - 代码增删或耗时计数低于已存基线（此时 cost 基线归零）。
 
-`cwd` 用于相对 `transcript_path` 的解析（identity 派生）；identity miss 即视为新会话，直接以当前 payload 累计为新基线。`getSessionIdentity()` 有 transcript 时返回 `transcript:<normalizePlatformPath(path)>`，否则返回 `session:<session_id>`，该字符串作为状态文件哈希键。`getResetSignal` 的 `currentInputTokens` 取 `parser.resolveContextInputTokens` 的还原占用（与 Line 2 同源）：有 `context_window_size`/`used_percentage` 时缓存命中/扣除不改变该值；两者缺失时退回原始 `input_tokens`（缓存残差形态仍可能触发断崖）；`input_tokens` 缺失且 cache 计数为 0 时为 `null`，不参与断崖比较。
+`cwd` 用于相对 `transcript_path` 的解析（identity 派生）；identity miss 即视为新会话，直接以当前 payload 累计为新基线。`getSessionIdentity()` 有 transcript 时返回 `transcript:<normalizePlatformPath(path)>`，否则返回 `session:<session_id>`，该字符串作为状态文件哈希键。`getResetSignal` 的 `currentInputTokens` 取 `parser.resolveContextInputTokens` 的还原占用（与 Line 2 同源）：占用还原条件与超出窗口时的退回行为见 §2，原始输入为正且缺少百分比参照时会保留原值，仍可能触发断崖；`input_tokens` 缺失且 cache 计数为 0 时为 `null`，不参与断崖比较。
 
 `transcriptSize` 保存最近一次有效的正整数尺寸；单独增长也触发写回。stat 失败或尺寸为 0 时保留上次有效记录，即使其他信号触发写回；无重置且状态、尺寸均不变时不写盘。`0` 表示尚无有效尺寸，空文件本身不触发截断。
 
@@ -619,11 +621,11 @@ export function printDoctorReport(report: DoctorReport, isJson?: boolean, option
 ### 诊断项分类 (Checks Categories)
 1. `node`: Node.js 版本（$\ge 18$）、架构与可执行文件路径。
 2. `codebuddy`: `CODEBUDDY_HOME`、`settings.json`、`statusLine.command` 指向的目标物理文件存在性校验（含 shim 转发路径），以及宿主第 4 行底栏模式（`hostFooterMode`，展示 `tui.statusLine` 所处的 `full`/`clean`/`off`/`custom` 状态并校验 `tui`/`tui.statusLine` 类型合法性）。
-3. `codebuddy / hostRefreshProtocol`: 宿主事件驱动刷新架构契约说明（长任务期间宿主不派发更新属正常现象）。
+3. `codebuddy / hostRefreshProtocol` 固定返回 `ok` 并显示预期的事件驱动刷新说明。该项不会探测已安装宿主的版本、计时或刷新顺序。
 4. `terminal`: Windows 代码页（`chcp 65001`）、Unicode 支持与明暗色调。
 5. `terminal / windowsPathNormalization`: Windows 路径大小写规范化检查。
 6. `git`: Git PATH 可达性、当前仓库分支与探测延迟。
-7. `transcript`: 遥测状态目录创建与可写性校验，并回显错误日志路径。
+7. `transcript` 检查遥测状态路径是否存在，缺失时尝试创建，并回显错误日志路径。已有路径不会试写，也不会打开当前会话的 transcript 或核对 Cache、Credits。
 8. `codebuddy / retainedBackups`: 扫描 settings 同目录下的 `.bak.codebuddy-hud.retained-*` 原文副本并列出（最多 5 个，严格过滤普通文件排除同名前缀目录），提示手动清理；只读不删，无残留时为 `ok`。
 
 命令路径在 POSIX 下按原样与 shell 反转义两种形式校验；Windows 只按字面路径校验，保留 UNC 与 `\$`，避免把不存在的路径反转义成另一个有效文件。引号内尾反斜杠造成分词歧义时回退非转义分词。
@@ -727,7 +729,7 @@ export async function runUpdate(options?: object): Promise<{ ok: boolean, messag
 
 ## 24. `scripts/verify-display.js` — 看板端到端验证
 
-**职责：** 执行 `npm run verify` 的 11 个 CLI、payload 与边界场景，验证看板行数（严格 $\le 3$ 行）、命令形态与容错契约。
+**职责：** 执行 `npm run verify` 的 11 个 CLI、payload 与边界场景，验证看板行数（严格 $\le 3$ 行）、命令形态与容错契约。脚本将 fixture 直接送入 HUD。完整 fixture 的版本字段为 `2.95.1`，这组测试不会启动 CodeBuddy 或验证当前宿主的刷新时序。
 
 ---
 

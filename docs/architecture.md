@@ -1,14 +1,14 @@
 # CodeBuddy HUD System Architecture
 
 > **Target Version:** `v0.4.0+`  
-> **Host Compatibility:** CodeBuddy Code CLI (including latest v2.186.0+; subject to the Windows quoting and three-line display contracts below)
+> **Host version checked:** [CodeBuddy Code CLI v2.188.0](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.188.0) on Windows, 2026-12-01.
 > **Engine Baseline:** Pure Node.js Standard Library (`>= 18.0.0`, Zero npm dependencies)
 
 ---
 
 ## 1. Overview & Core Philosophy
 
-`codebuddy-hud` is a high-performance terminal statusline HUD plugin designed for the **CodeBuddy Code** AI pair-programming assistant. It renders compact, high-density telemetry only when the host fires session events; it does not poll periodically, and is triggered only by the host's six discrete event streams after debounce.
+`codebuddy-hud` is a high-performance terminal statusline HUD plugin designed for the **CodeBuddy Code** AI pair-programming assistant. It renders telemetry at startup and after a debounced update from one of six host event streams.
 
 ### Core Architectural Invariants:
 1. **Zero External Dependencies**: Implemented strictly using Node.js built-in standard libraries (`fs`, `path`, `os`, `crypto`, `child_process`, `readline`, `https`, `http`). No `node_modules` installation is required.
@@ -16,7 +16,7 @@
    - **Execution Budget**: $\le 1500\text{ms}$ total, with an internal stdin read timeout of $800\text{ms}$. Timers cannot preempt synchronous filesystem calls or JSON parsing.
    - **Constant Zero Exit Code**: The process must **always** terminate with `process.exitCode = 0`. Uncaught runtime exceptions are redirected to `~/.codebuddy/codebuddy-hud-error.log` (mode `0o600`, capped at 1MB with auto-rotation) to prevent host terminal disruption.
    - **Output Height Boundary**: Strictly $\le 3$ ANSI-formatted terminal lines, aligned with the host's 3-line truncation limit. Unused or empty lines are dynamically pruned.
-3. **Truthful & Non-Fabricated Telemetry**: Prompt Cache hit percentages come exclusively from authentic session `transcript.jsonl` records (no payload fallback; absent telemetry renders `cache --`). Cumulative Credits come only from transcript checkpoint increments; incomplete scans are hidden, with no payload fallback. Nothing is fabricated.
+3. **Telemetry sources**: The HUD derives recent cache hits and session Credits from transcript records. Missing prompt counts render as `cache --`. A positive prompt count with missing hit details can render as `0%`. The HUD hides Credits while scanning. Section 5.4 describes which charges the completed scan counts.
 
 ---
 
@@ -130,7 +130,11 @@ graph TD
 
 ## 4. Execution Lifecycle & Timing
 
-The host (verified up to latest v2.186.0) debounces statusline invocations by ~300ms across **session / result / permission / settings / cost / runtimeModelChanged** event streams (`runtimeModelChanged` added in `v2.186.0` for immediate refresh on session runtime model switches). Each execution has a **5000ms wall-clock hard timeout**; stdout capture is capped at **10240 UTF-16 characters** (length checked before appending) and only the first 3 non-empty lines are retained. Idle sessions and read-only tool executions do not poll; failed executions clear the statusline without automatic retry.
+The status line manager schedules a refresh at startup and on **session / result / permission / settings / cost / runtimeModelChanged** events. Model changes trigger a refresh for the current session only. Each trigger restarts a 300 ms timer. Idle sessions have no periodic refresh, and a failed command clears the HUD until another update succeeds.
+
+The host appends a whole stdout chunk whenever the text collected so far is shorter than 10240 UTF-16 code units. A single write of 16000 ASCII characters was retained in full. On success the host trims each line and keeps the first three non-empty lines.
+
+Two controlled tests ran the status line methods from the v2.188.0 release on Windows. With the parent event loop blocked for 5.3 s, the 5 s timeout callback ran before the child’s `close` callback. A separate process confirmed that the child had already exited. The host still returned an empty result with a timeout error. In a separate test, two refreshes with different execution times completed in the order 2, 1. The status line manager retained frame 1 as its final result. The host controls both the timeout decision and the order in which it applies results.
 
 ```mermaid
 sequenceDiagram
@@ -177,22 +181,22 @@ sequenceDiagram
 > This section explains only why each subsystem is designed the way it is; signatures, constants, predicates and state-file schemas live solely in the matching [module-reference.md](module-reference.md) sections.
 
 ### 5.1 Sliding-Window Telemetry Scanner (`transcript.js`)
-Prompt Cache hits, actual Credits and the tool-call sequence exist only in `transcript.jsonl`, which can reach dozens of megabytes, so only the file tail is read: one backward pass aggregates turn usage and tool activity, reassembles lines that straddle chunk boundaries, and stops at the latest `role: 'user'` so metrics describe the **current turn**; when a turn outgrows the scan budget the window simply stops at the most recent calls and the metric becomes the **recent-invocations hit rate** (`sum(hitTokens) / sum(promptTokens)`). Cumulative Credits uses a separate forward incremental scan (§5.4). Context freshness (`contextStatus`: `fresh`/`stale`/`unknown`) detects the window after `/compact` in which the host still reports old usage, and tolerates providers (e.g. DeepSeek) that count a miss as creation so the host deducts input down to 0. Budget constants, field priority and `createContextTracker` / `resolveReportedInputs` / `getCompactContextStatus` are in [module-reference.md §10](module-reference.md#10-runtimetranscriptjs--逆向滑窗遥测与-checkpoint-状态机).
+The HUD scans the transcript tail for recent API usage and tool activity. The cache badge aggregates `sum(hitTokens) / sum(promptTokens)` within the scan window. Session Credits use a separate forward scan (§5.4). In the v2.188.0 source, the host skips compact-agent usage when selecting the latest snapshot. After `/compact` it can therefore return the previous API call’s usage. The HUD checks transcript history and hides input when it identifies a stale snapshot. This finding and the `/clear` behavior below were checked in the release code. The audit did not replay either command in a signed-in session. Field selection and scan limits are documented in [module-reference.md §10](module-reference.md#10-runtimetranscriptjs--逆向滑窗遥测与-checkpoint-状态机).
 
 ### 5.2 Git Branch & Status Non-Blocking Probing (`git.js`)
 The goal is that no frame pays subprocess cost for Git: `.git/HEAD` is read directly with zero spawns, a shell-free `git status` with a short timeout runs only when dirty state is needed, tiered positive/negative caches stop failures and non-repo directories from respawning, and `child_process` is lazy-loaded. Exact timeouts, TTLs and `CODEBUDDY_HUD_NO_GIT_CACHE` semantics are in [module-reference.md §12](module-reference.md#12-runtimegitjs--git-分支与状态探测器).
 
 ### 5.3 Session Baseline Tracking & `/clear` Detection (`session-stats.js`)
-`/clear` resets the host context window, but cumulative lines, duration and tokens in the payload can drop non-monotonically or retain stale history. The HUD therefore persists a session baseline and rebuilds it when a reset signal appears (context cliff / return to initial / cumulative counters regressing / transcript or session switch / explicit clear signal), so Δ and ⏱ reflect only the current session. An identity miss is simply a new session: the current payload cumulative becomes the new baseline with no cross-identity shared state (the legacy handoff mechanism is retired). Predicates, thresholds and the state schema are in [module-reference.md §11](module-reference.md#11-runtimesession-statsjs--会话基线与-clear-重置状态机) and [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理).
+`/clear` creates a session, makes it current and selects its transcript by session ID, but cumulative lines, duration and tokens in the payload can drop non-monotonically or retain stale history. The HUD therefore persists a session baseline and rebuilds it when a reset signal appears (context cliff / return to initial / cumulative counters regressing / transcript or session switch / explicit clear signal), so Δ and ⏱ reflect only the current session. An identity miss is simply a new session: the current payload cumulative becomes the new baseline with no cross-identity shared state (the legacy handoff mechanism is retired). Predicates, thresholds and the state schema are in [module-reference.md §11](module-reference.md#11-runtimesession-statsjs--会话基线与-clear-重置状态机) and [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理).
 
 ### 5.4 Incremental SHA-256 Checkpointing for Credits (`transcript.js`)
-Re-scanning a long JSONL on every event would re-parse existing spend records, so state is isolated by SHA-256 of the transcript absolute path and only appended records are parsed from `offset`; size, mtime/ctime and content hash detect truncation, rotation and in-place rewrites, which trigger a full rebuild. The scan has a 100ms budget: an incomplete scan saves progress and returns `complete: false`, and the renderer **hides** Credits rather than falling back to payload values; Credits come only from transcript increments (truthful telemetry, §1); a partially written trailing line waits for the next run. Budget, invalidation predicates and the version 5 schema are in [module-reference.md §10](module-reference.md#10-runtimetranscriptjs--逆向滑窗遥测与-checkpoint-状态机) and [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理).
+Re-scanning a long JSONL on every event would re-parse existing spend records, so state is isolated by SHA-256 of the transcript absolute path and only appended records are parsed from `offset`; size, mtime/ctime and content hash detect truncation, rotation and in-place rewrites, which trigger a full rebuild. The scan has a 100ms budget: an incomplete scan saves progress and returns `complete: false`, and the renderer **hides** Credits rather than falling back to payload values; Credits come only from transcript increments (truthful telemetry, §1); a partially written trailing line waits for the next run. A completed scan sums `providerData.rawUsage.credit` per record. It can miss separate `credit-usage` entries and count repeated message charges twice. Budget, invalidation predicates and the version 5 schema are in [module-reference.md §10](module-reference.md#10-runtimetranscriptjs--逆向滑窗遥测与-checkpoint-状态机) and [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理).
 
 ### 5.5 Multi-Layer Configuration & Theme Engine (`config.js`)
 Configuration is merged with `deepMerge` over four layers (built-in defaults → bundled → global user → project local) and then `resolveTheme` post-processes it (post-processing, not a merge layer; `--theme <name>` is a persistent write to user config, not a runtime overlay). Project configs are untrusted, so merging skips `__proto__` and caps recursion depth, theme overrides must be strict SGR sequences or short constrained strings, and unknown color names degrade to unstyled text, blocking terminal injection. The transcript effort signal is persisted per transcript hash so long tasks can adjudicate from a tail scan and have a cold-start fallback. The five presets, validation rules and the effort resolution chain are in [module-reference.md §3](module-reference.md#3-runtimeconfigjs--多层配置合并与主题引擎) and [§8](module-reference.md#8-runtimemodel-infojs--推理强度归一化与-credits-解析).
 
 ### 5.6 3-Line Adaptive Layout (`renderer.js`)
-The host (verified as a hard constant) retains only the first three stdout lines, and the HUD's three-line contract is strictly aligned with it: Line 1 identity & status, Line 2 tokens & context, Line 3 diff / cost / duration with tool activity **merged in**, so every key segment survives truncation; rows with no data are hidden whole and missing fields render as `--`. Line 2 uses three states (`fresh` / `stale` / `unknown`) to express how trustworthy the context data is, so stale numbers are not shown after `/compact`. Per-line fields, layout and tri-state rendering are in [module-reference.md §4](module-reference.md#4-runtimerendererjs--3-行看板装配与布局编排).
+The host (verified as a hard constant) retains only the first three non-empty stdout lines, and the HUD's three-line contract is strictly aligned with it: Line 1 identity & status, Line 2 tokens & context, Line 3 diff / cost / duration with tool activity **merged in**, so every key segment survives truncation; rows with no data are hidden whole and missing fields render as `--`. Line 2 uses three states (`fresh` / `stale` / `unknown`) to express how trustworthy the context data is, so stale numbers are not shown after `/compact`. Per-line fields, layout and tri-state rendering are in [module-reference.md §4](module-reference.md#4-runtimerendererjs--3-行看板装配与布局编排).
 
 ---
 
