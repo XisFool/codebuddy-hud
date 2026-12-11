@@ -114,18 +114,6 @@ The following are normal degradations, not install failures:
 - Empty bottom line while the session is idle — the host only refreshes after session events; send a message and the HUD appears.
 - `cache --` or missing credits — the current provider returned no telemetry for those fields, or the transcript scan is incomplete; the HUD degrades or hides values per contract and never fabricates data.
 
-### Optional Windows launcher for session reasoning effort
-
-After installing the HUD, use PowerShell to start your npm installation of CodeBuddy Code 2.190.0 from the repository.
-
-```powershell
-.\scripts\codebuddy-hud-local.ps1
-```
-
-The launcher uses CodeBuddy's own effort calculation and passes the effective `reasoning_effort` to the HUD for both global and session-only `/model` changes. It requires Node.js with `node:module.registerHooks`. If the host version or the SHA-256 digest of its CLI entry or TUI bundle differs from the verified build, the script delegates to the original `codebuddy` launcher.
-
-To run `codebuddy-hud-local` from any directory, copy both `scripts/codebuddy-hud-local.ps1` and `scripts/codebuddy-hud-local.preload.cjs` to a directory already on `PATH`.
-
 ---
 
 ## Diagnose

@@ -114,18 +114,6 @@ Get-Content "$env:USERPROFILE\.codebuddy\settings.json"
 - 会话空闲时底部为空 —— 宿主仅在会话事件后刷新，发送一条消息即出现。
 - `cache --` 或 Credits 缺失 —— 当前供应商未返回对应遥测字段，或 transcript 扫描尚未完成，HUD 按契约降级/隐藏，不伪造数据。
 
-### 可选的 Windows 会话档位入口
-
-安装 HUD 后，可在 PowerShell 中从仓库目录启动通过 npm 安装的 CodeBuddy Code 2.190.0。
-
-```powershell
-.\scripts\codebuddy-hud-local.ps1
-```
-
-该入口复用宿主的档位计算，把生效的 `reasoning_effort` 传给 HUD。它支持 `/model` 的全局和仅当前会话切换，需要 Node.js 提供 `node:module.registerHooks`。脚本会校验宿主版本以及 CLI 入口和 TUI bundle 的 SHA-256，校验失败时调用原 `codebuddy` 入口。
-
-需要从任意目录运行 `codebuddy-hud-local` 时，把 `scripts/codebuddy-hud-local.ps1` 和 `scripts/codebuddy-hud-local.preload.cjs` 一起复制到已在 `PATH` 中的目录。
-
 ---
 
 ## 诊断
