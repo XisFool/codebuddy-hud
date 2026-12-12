@@ -8,7 +8,7 @@
 
 > 面向 **CodeBuddy Code** 的终端状态栏看板与插件（StatusLine HUD Plugin），提供类似 Claude Code `cc-hud` 的事件驱动监控体验。
 >
-> 宿主在会话事件后触发刷新，以严格 ≤3 行 ANSI 展示当前模型与推理强度、Git 分支状态、上下文 Token 用量、Prompt Cache 命中率、代码变更差异、实际会话消费（Credits）与工具活动调用频次。
+> HUD 启动后随宿主事件刷新，最多用 3 行显示模型与推理档位、Git 分支、上下文 Token、近期 Prompt Cache 命中率、代码变更、会话 Credits 统计和工具活动。
 >
 > 纯 Node.js 内置模块实现（零 npm 依赖）；push 到 master/main、PR 与每日定时任务会在 **macOS / Linux / Windows × Node 18/20/22** 矩阵上运行单元测试与安装验证。
 
@@ -41,10 +41,10 @@ Context Token 249k/1M [###-------] 25%  |  out 1.1k  |  cache 96.8%
 ### 布局说明
 
 - **Line 1（身份）**：模型名称、推理强度（如 `● max`）、Git 分支（`*` 表示有未提交改动）、工作区目录名、当前权限模式。
-- **Line 2（资源）**：当前上下文输入占用、窗口进度条与百分比（分子口径与宿主 `used_percentage` 一致）、输出 Token 与近期 Prompt Cache 命中率（滑动窗口聚合）；压缩后宿主尚未提供新 usage 时显示 `--` 和等待提示。
-- **Line 3（会话活动）**：代码变更行数 `Δ +N -M`（ASCII 终端降级为 `[D]`）、会话实际消费（credits；不可得时回退 `$USD`）、会话耗时、AI 当前动作、本轮已完成工具调用频次（最多 3 项）。Δ / credits / ⏱ 为会话基线累计（仅 `/clear` 重置），工具计数按当前轮 transcript 扫描。
+- **Line 2（资源）** 显示上下文输入量、窗口占用、输出 Token 和近期 Prompt Cache 命中率。HUD 参考宿主 `used_percentage` 判断是否加回缓存。若合计超过已知窗口大小，则保留原始输入量，可能与百分比不一致。`/compact` 后若检测到旧用量，输入量显示 `--` 并提示等待更新。
+- **Line 3（会话活动）** 显示代码变更 `Δ +N -M`（ASCII 下为 `[D]`）、Credits、耗时、当前工具和本轮已完成的工具调用次数（最多 3 项）。Δ 和耗时按会话基线计算。Credits 和工具活动从 transcript 读取。
 
-3 行为硬上限，对齐宿主 CodeBuddy Code（实测至 v2.186.0+ 均按 stdout 前 3 个非空行截断）；无数据的行整体隐藏，单个字段无数据时显示 `--` 占位（如 `cache --`）。
+CodeBuddy Code 2.191.0 最多保留 HUD 输出的前 3 个非空行。HUD 隐藏无数据的行，部分缺失字段用 `--` 占位（如 `cache --`）。
 
 ---
 
@@ -70,7 +70,7 @@ powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.c
 curl -fsSL https://raw.githubusercontent.com/XisFool/codebuddy-hud/master/scripts/install.sh | bash
 ```
 
-> **为什么不是一条插件安装命令？** 插件清单（`.codebuddy-plugin/plugin.json`）只声明元数据，不会下载运行时，也不会写入 `settings.json` 的 `statusLine`（宿主清单 schema 无该字段），这些由安装脚本完成。
+> **为什么要运行安装脚本？** 本项目的插件清单（`.codebuddy-plugin/plugin.json`）只声明元数据。宿主清单没有顶层 `statusLine` 字段，安装脚本负责下载运行时并把 `statusLine.command` 写入 `settings.json`。
 
 安装器会：
 
@@ -82,9 +82,9 @@ curl -fsSL https://raw.githubusercontent.com/XisFool/codebuddy-hud/master/script
 
 **幂等**：重复运行同一条命令即可修复、升级或清理旧版本残留。
 
-**更新**：`codebuddy-hud --update` 一键检查并升级到最新 Release（也可重跑安装命令）。更新完全由用户主动触发，渲染路径不发起任何网络请求。
+**更新**　运行 `codebuddy-hud --update` 或重跑安装命令来升级。正常状态行输出后，HUD 可在后台联网检查新版本，默认间隔 24 小时。检查不会自动安装更新。
 
-**触发方式**：安装后重启 CodeBuddy Code 并发送任意一条消息。宿主在会话事件后约 300ms 去抖刷新，空闲会话不绘制状态栏，刚进入会话时底部为空属正常现象。
+**首次显示**　安装后重启 CodeBuddy Code。状态行管理器启动时会安排刷新，无需先发送消息。
 
 **网络受限、离线或自建发行源**：镜像加速、Git Clone 本地安装、Fork 安装见 [docs/install-advanced_zh.md](docs/install-advanced_zh.md)。
 
@@ -109,10 +109,10 @@ Get-Content "$env:USERPROFILE\.codebuddy\settings.json"
 
 > 下文以 `codebuddy-hud` 简记入口：一键安装已自动注册 PATH；若未生效，请确认 `~/.local/bin` 在 PATH 中或使用上面的完整路径。
 
-以下现象属正常降级，不是安装失败：
+**如何判断是否正常**
 
-- 会话空闲时底部为空 —— 宿主仅在会话事件后刷新，发送一条消息即出现。
-- `cache --` 或 Credits 缺失 —— 当前供应商未返回对应遥测字段，或 transcript 扫描尚未完成，HUD 按契约降级/隐藏，不伪造数据。
+- `--status` 使用演示数据。要确认宿主已调用 HUD，请查看交互会话底部。空闲时不会定时刷新，持续空白请按下方步骤诊断。
+- `cache --` 表示缺少可用的近期命中率数据。Credits 扫描未完成或缺少记录时会隐藏。CodeBuddy Code 2.191.0 的 `cost` 没有 `credits`，`total_cost_usd` 固定为 0。transcript 统计可能漏计或重复，核账请以服务方记录为准。
 
 ---
 
@@ -124,11 +124,11 @@ codebuddy-hud --doctor   # 体检 Node 环境、settings.json 与 statusLine 指
 
 | 现象 | 处理 |
 | :--- | :--- |
-| 底部始终无 HUD | 先发送任意消息触发刷新；仍无则运行 `--doctor` 检查配置指向 |
+| 底部始终无 HUD | 运行 `codebuddy-hud --doctor` 核对命令路径。在宿主日志中搜索 `Status line command failed`，检查退出码、stdin 错误或超时 |
 | ⏱ 耗时或工具状态不会实时走字跳动 | 正常现象，见「宿主刷新机制与局限说明」 |
 | 乱码 / 方块符号 | 运行 `chcp 65001` 切换 UTF-8；仍不兼容时设 `CODEBUDDY_HUD_FORCE_ASCII=1`，或设 `CODEBUDDY_HUD_FORCE_UNICODE=1` 强制 Unicode |
 | `cache --` / 无消费数据 | 遥测字段不可得时的正常降级，见「安装验证」 |
-| `/clear` 后 Δ / 耗时表现 | 宿主会切换新 transcript，HUD 自动重建基线并重置 Δ / 耗时，发送下一条消息后生效 |
+| `/clear` 后 Δ / 耗时表现 | 宿主会切换会话和 transcript。HUD 收到新会话首帧时重建基线，零值暂时隐藏 |
 | 需要排查底层错误 | 查看 `~/.codebuddy/codebuddy-hud-error.log`（超过 1MB 自动轮转） |
 
 ---
@@ -177,13 +177,13 @@ codebuddy-hud --theme list      # 仅列出全部主题
 
 ## 官方第 4 行底栏模式 (`--footer`)
 
-CodeBuddy Code（v2.182.0 起支持，实测至 v2.187.0）在 3 行 HUD 下方渲染宿主自带的第 4 行底栏，可通过 `~/.codebuddy/settings.json` 中的 `tui.statusLine` 控制：
+CodeBuddy Code 在 HUD 下方单独渲染原生底栏。常称“第 4 行”，实际行数取决于 HUD 内容和终端布局。以下三种模式已在 2.191.0 的交互会话中验证。
 
 | 模式 | 效果 | 写入 `settings.json` 的 `tui.statusLine` |
 | :--- | :--- | :--- |
-| `full`（默认） | 4 行（3 行 HUD + 完整官方第 4 行） | 移除 `tui.statusLine`（若 `tui` 为 `{}` 则一并移除） |
-| `clean`（推荐去重） | 4 行（隐藏重复的 `model`/`reasoning`，保留快捷键、`agents`、权限提示等） | `["agents", "shortcuts", "permission", "thinking", "shells", "context-remaining", "tokens"]` |
-| `off`（纯 3 行） | 仅 3 行 HUD（隐藏全部可配置官方底栏片段） | `[]` |
+| `full`（默认） | 显示宿主默认底栏 | 移除 `tui.statusLine`（若 `tui` 为 `{}` 则一并移除） |
+| `clean`（推荐去重） | 隐藏原生模型与推理档位，保留快捷键、权限提示等 | `["agents", "shortcuts", "permission", "thinking", "shells", "context-remaining", "tokens"]` |
+| `off` | 隐藏全部可配置的原生底栏片段，保留 HUD | `[]` |
 
 ```bash
 codebuddy-hud --footer          # 交互式选择：↑/↓ 实时预览第 4 行状态，1-3 快选，Enter 确认，Esc 取消
@@ -206,7 +206,7 @@ HUD 配置使用严格 JSON（不含注释或尾逗号）；单个文件超过 2
   "theme": "ocean",
   "themeMode": "auto",
   "language": "en",
-  "defaultEffortLevel": "medium",
+  "defaultEffortLevel": null,
   "thresholds": {
     "warning": 0.7,
     "critical": 0.9
@@ -236,7 +236,7 @@ HUD 配置使用严格 JSON（不含注释或尾逗号）；单个文件超过 2
 ```
 
 - `language`：界面语言 `zh` / `en`（内置默认 `en`；设为其他值时按系统 locale 判定）。
-- `defaultEffortLevel`：未捕获到推理强度时的回退档位，可选 `low`、`medium`、`high`、`xhigh`、`max`、`ultracode`。
+- `defaultEffortLevel` 默认为 `null`。缺少档位信息时，HUD 显示 `--`，不按模型名猜测。可显式指定 `low`、`medium`、`high`、`xhigh`、`max` 或 `ultracode` 作为显示兜底，不影响模型请求。旧配置中显式写入的 `"medium"` 仍生效，删除该项或改成 `null` 即可取消。
 - `thresholds`：上下文进度条的警告 / 危险阈值；`cacheHitThresholds`：缓存命中率配色分级阈值。
 - `display.*`：各片段开关与显示参数。`maxLines` 超过宿主硬截断的 3 行不会多显示，建议保持默认；`toolActivityTailBytes` 是工具活动的尾读字节数（低于 `64` 重置为 `16384`，上限 `262144`）；`unicode` 取值 `auto` / `true` / `false`。
 
@@ -244,8 +244,8 @@ HUD 配置使用严格 JSON（不含注释或尾逗号）；单个文件超过 2
 
 | 变量 | 作用 |
 | :--- | :--- |
-| `CODEBUDDY_HOME` | 覆盖 `~/.codebuddy` 宿主目录（安装、状态、技能、缓存） |
-| `CODEBUDDY_SETTINGS_PATH` | 覆盖宿主 `settings.json` 路径 |
+| `CODEBUDDY_HOME` | 覆盖 HUD 使用的 `~/.codebuddy` 目录（安装、状态、技能、缓存） |
+| `CODEBUDDY_SETTINGS_PATH` | 指定 HUD 读写的 `settings.json`。自定义路径时请确认宿主也在使用同一文件 |
 | `CODEBUDDY_HUD_DIR` | 覆盖 runtime 安装目录（bootstrap） |
 | `CODEBUDDY_HUD_VERSION` | 指定 bootstrap 安装的 Release tag；`--update` 自行查询最新 Release |
 | `CODEBUDDY_HUD_MIRROR` | 为安装、更新与 tag 查询添加镜像前缀 |
@@ -253,6 +253,7 @@ HUD 配置使用严格 JSON（不含注释或尾逗号）；单个文件超过 2
 | `CODEBUDDY_HUD_LATEST_RELEASE_URL` | 覆盖 Latest Release 查询 URL（旧名 `CODEBUDDY_HUD_REMOTE_PKG_URL`） |
 | `CODEBUDDY_HUD_RAW_BASE` | 直接指定 runtime 下载源并跳过 tag 查询 |
 | `CODEBUDDY_HUD_NO_PATH` | 设为 `1` 跳过安装时的 PATH 自动注册 |
+| `CODEBUDDY_HUD_NO_UPDATE_CHECK` | 设为 `1` 禁用后台版本检查 |
 | `CODEBUDDY_HUD_FORCE_ASCII` / `CODEBUDDY_HUD_FORCE_UNICODE` | 强制 ASCII / Unicode 字形 |
 | `CODEBUDDY_HUD_NO_GIT_CACHE` | 设为 `1` 绕过 Git 持久化缓存 |
 
@@ -288,13 +289,24 @@ HUD 配置使用严格 JSON（不含注释或尾逗号）；单个文件超过 2
 
 ## 宿主刷新机制与局限说明
 
-**为什么 ⏱ 耗时不能像秒表一样走字？为什么长时间工具执行期间工具活动不实时跳动？** 这是 CodeBuddy Code 宿主的架构契约，并非 HUD 缺陷：
+**为什么耗时和工具活动不会每秒更新？** CodeBuddy Code **2.191.0** 的状态行管理器按事件刷新，空闲时不轮询。
 
-- **宿主为每次刷新派生一次性子进程**，经 stdin 喂入 JSON 并读取 stdout，单次执行有 **5000ms 硬超时**，超时即 kill 并清空状态栏。
-- 宿主没有周期性定时器，仅在 session / result / permission / settings / cost / runtimeModelChanged 六类离散事件后以 **300ms 防抖**触发；stdout 捕获上限 10240 个 UTF-16 字符，只取前 3 个非空行。
-- 宿主不周期轮询；长时间工具执行、模型流式生成与终端空闲期间不额外触发，刷新仍只由 session / result / permission / settings / cost / runtimeModelChanged 六类离散事件驱动。
+- **调度**　启动时安排一次刷新，之后监听 `session`、`result`、`permission`、`settings`、`cost`、`runtimeModelChanged`。每次调度重置 **300 ms** 定时器。模型变更事件仅对当前会话生效。
+- **输出**　每次执行时宿主启动子进程，经 stdin 发送 JSON。接收每块 stdout 前，若已收文本少于 **10240 个 UTF-16 码元**，宿主会追加整块，因此总长度可能超过该值。成功时逐行去除首尾空白，保留前 3 个非空行。
+- **超时与乱序**　如果 **5 秒**超时回调先于子进程的 `close` 回调执行，宿主会尝试终止进程并隐藏 HUD，即使进程已经退出。后续成功刷新可恢复显示。多次刷新重叠时，较早启动的命令可能最后完成，覆盖更新的内容。
 
-实测至 CodeBuddy Code **v2.186.0**（2026-11-25 复核）上述契约成立（`v2.186.0` 新增 `runtimeModelChanged` 运行时切模型立即刷新）。HUD 单次渲染 p50 约 200ms（经 `.cmd` shim 约 0.15–0.32s）。完整宿主契约与故障矩阵见 [docs/architecture_zh.md](docs/architecture_zh.md) §4 与 §7。
+复核依据为 2.191.0 发布包和 Windows 隔离交互测试。更多复现步骤见 [宿主架构与故障排查](docs/architecture_zh.md) §4 与 §7。
+
+### 为什么推理档位和 `/model` 面板或原生底栏不同？
+
+在 CodeBuddy Code **2.191.0** 的隔离测试中，从 `max` 切到只支持 `low / medium / high` 的自定义模型时，面板显示 `Low`，直接回车后原生底栏仍为 `max`，本机模拟接口收到的主请求为 `high`。宿主会按模型能力调整请求档位。仅看面板、底栏或 HUD 都无法确认最终请求值。
+
+| 现象 | 排查方法 |
+| --- | --- |
+| 面板显示了上次保存的档位，回车后没有应用 | 用左右键明确调档再确认。即使按 Esc 取消，下次打开面板也可能看到上次调过的值。 |
+| 只改同一模型的 Session 档位，HUD 没变 | 宿主可能没有调用 HUD。即使下次刷新，状态行输入和 `/model` 确认记录也可能缺少会话档位。 |
+| `/effort max` 提示当前模型不支持 | 查看命令回执。若之前成功设为 `low`，HUD 在下次刷新读到拒绝回执后会保留 `low`。 |
+| HUD 显示旧值或其他会话的档位 | HUD 优先读取本会话的 `/effort`，旧记录可能盖过后续 `/model` 选择。全局设置也可能被另一会话改写。核对最近的 `/effort` 回执，必要时用模型支持的档位重新设置。普通 `/effort` 会写入全局设置。 |
 
 ---
 

@@ -104,6 +104,7 @@ describe('loadConfig', () => {
     assert.equal(config.display.showTokenBar, true);
     assert.equal(config.thresholds.warning, 0.7);
     assert.equal(config.language, 'en');
+    assert.equal(config.defaultEffortLevel, null);
   });
 
   it('does not leak mutations into DEFAULT_CONFIG', () => {
@@ -161,7 +162,7 @@ describe('loadConfig', () => {
         return readFile.call(this, file, ...args);
       };
       const config = loadConfig(projectDir);
-      assert.equal(config.defaultEffortLevel, 'medium');
+      assert.equal(config.defaultEffortLevel, null);
       assert.equal(config.language, 'zh');
     } finally {
       fs.readFileSync = readFile;

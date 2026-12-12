@@ -272,7 +272,8 @@ export function resetModelInfoCache(): void;
 
 ### 关键机制
 - **白名单归一化**：仅接受 `low` / `medium` / `high` / `xhigh` / `max` / `ultracode`（含 `med`、`extra-high`、`maximum`、`ultra` 等别名映射）；未知值视为不可信输入，沿解析链下探。
-- **effort 解析链**：`cbData.reasoning_effort` → `cbData.model.effort` → `cbData.model.reasoning_effort` → transcript 会话信号（按 transcript 哈希持久化于会话状态目录，采用 `.tmp-<pid>-<time>` + `rename` 原子写）→ `settings.json` 的 `reasoningEffort`（仅进程内缓存）→ 模型名推断 → `config.defaultEffortLevel`。
+- **effort 解析链**：`cbData.reasoning_effort` → `cbData.model.effort` → `cbData.model.reasoning_effort` → transcript 会话信号 → `settings.json` 的 `reasoningEffort`（仅进程内缓存）→ 显式配置的 `config.defaultEffortLevel`（默认 `null`）。无值时显示 `--`，不按模型名推断。
+- **命令与回执**：倒扫 transcript 时，仅将紧邻 `/effort` 命令且档位匹配的 `skipRun` 用户 stdout 视为该次拒绝的证据。遇到模型不支持、档位无效或 ultracode 不可用时继续查找之前的有效记录。兼容只有命令的旧记录，文件末尾尚无后续记录的命令可显示但暂不覆盖会话缓存。缓存按 transcript 哈希持久化，采用 `.tmp-<pid>-<time>` + `rename` 原子写。
 - **Credits 解析**：仅取 transcript 增量；payload `cost.credits` 只存在于 `--status` 演示样本，真实宿主 `cost` 固定 5 键不含 `credits`，`resolveCreditSpend()` 对真实宿主恒 `null`，不基于模型费率元数据推算。
 
 ---

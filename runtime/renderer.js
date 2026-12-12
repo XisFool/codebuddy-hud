@@ -76,9 +76,7 @@ function renderHUD(cbData, config, options) {
   // constraint 5 says every external string is sanitized before it reaches
   // stdout, and the effort label is the last unsanitized payload-derived value.
   const effortLabel = sanitizeTerminalText(effortLevel || '--', 12);
-  const effortIcon = (effortLevel && glyphs.effortIcons && glyphs.effortIcons[effortLevel])
-    ? glyphs.effortIcons[effortLevel]
-    : (glyphs.effortIcons && glyphs.effortIcons.medium) || '';
+  const effortIcon = glyphs.effortIcons?.[effortLevel] || '';
   const effortColorMap = {
     low: 'gray',
     medium: 'blue',

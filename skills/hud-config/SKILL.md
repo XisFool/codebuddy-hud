@@ -20,7 +20,7 @@ description: 当用户想要配置、美化或自定义 codebuddy-hud 状态栏�
    - **告警阈值**（置于根对象下，可选）：
      - `thresholds`: 上下文 Token 进度条告警阈值，默认 `{"warning": 0.7, "critical": 0.9}`（70% 黄色告警，90% 红色告警）
      - `cacheHitThresholds`: 缓存命中率分级阈值，默认 `{"excellent": 80, "partial": 50}`（80% 绿色优良，50% 黄色一般）
-     - `defaultEffortLevel`: 推理深度回退档位，默认 `"medium"`（可选 `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, `"ultracode"`）
+     - `defaultEffortLevel` 默认为 `null`，未知档位显示 `--`。用户可显式指定显示兜底值 `"low"`、`"medium"`、`"high"`、`"xhigh"`、`"max"` 或 `"ultracode"`。
    - **显示项控制**（所有显示开关必须置于 `display` 对象内）：
      - `showTokenBar`（上下文 Token 与用量进度条，默认 true）
      - `showCacheHitRate`（缓存命中率，默认 true）
@@ -48,7 +48,7 @@ description: 当用户想要配置、美化或自定义 codebuddy-hud 状态栏�
      "theme": "cyberpunk",
      "themeMode": "auto",
      "language": "zh",
-     "defaultEffortLevel": "medium",
+     "defaultEffortLevel": null,
      "thresholds": {
        "warning": 0.7,
        "critical": 0.9

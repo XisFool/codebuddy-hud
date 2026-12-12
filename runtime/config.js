@@ -166,7 +166,7 @@ const DEFAULT_CONFIG = {
     excellent: 80,
     partial: 50,
   },
-  defaultEffortLevel: 'medium',
+  defaultEffortLevel: null,
   language: 'en',
 };
 

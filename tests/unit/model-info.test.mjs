@@ -60,68 +60,16 @@ describe('resolveEffortLevel', () => {
     assert.equal(resolveEffortLevel(data), 'low');
   });
 
-  it('infers effort from GPT-5 model name', () => {
-    const data = { model: { id: 'gpt-5-turbo' } };
-    assert.equal(resolveEffortLevel(data), 'high');
-  });
-
-  it('infers effort from Claude Sonnet', () => {
-    const data = { model: { display_name: 'Claude 3.5 Sonnet' } };
-    assert.equal(resolveEffortLevel(data), 'high');
-  });
-
-  it('infers effort from Claude Opus', () => {
-    const data = { model: { id: 'claude-opus-4' } };
-    assert.equal(resolveEffortLevel(data), 'max');
-  });
-
-  it('infers effort from Claude Haiku', () => {
-    const data = { model: { id: 'claude-haiku-3' } };
-    assert.equal(resolveEffortLevel(data), 'medium');
-  });
-
-  it('infers effort from o1 model', () => {
-    const data = { model: { id: 'o1-preview' } };
-    assert.equal(resolveEffortLevel(data), 'max');
-  });
-
-  it('infers effort from o3 model', () => {
-    const data = { model: { id: 'o3-mini' } };
-    assert.equal(resolveEffortLevel(data), 'max');
-  });
-
-  it('infers effort from o4-mini', () => {
-    const data = { model: { id: 'o4-mini' } };
-    assert.equal(resolveEffortLevel(data), 'high');
-  });
-
-  it('infers effort from GPT-4o', () => {
-    const data = { model: { id: 'gpt-4o' } };
-    assert.equal(resolveEffortLevel(data), 'medium');
-  });
-
-  it('infers effort from Gemini Pro', () => {
-    const data = { model: { id: 'gemini-2.0-pro' } };
-    assert.equal(resolveEffortLevel(data), 'high');
-  });
-
-  it('infers effort from Gemini Flash', () => {
-    const data = { model: { id: 'gemini-2.0-flash' } };
-    assert.equal(resolveEffortLevel(data), 'medium');
-  });
-
-  it('infers effort from DeepSeek R1', () => {
-    const data = { model: { id: 'deepseek-r1' } };
-    assert.equal(resolveEffortLevel(data), 'max');
-  });
-
-  it('infers effort from generic DeepSeek', () => {
-    const data = { model: { id: 'deepseek-chat' } };
-    assert.equal(resolveEffortLevel(data), 'medium');
+  it('does not infer effort from the model ID or display name', () => {
+    for (const id of ['gpt-5-turbo', 'claude-opus-4', 'claude-haiku-3', 'o1-preview', 'o3-mini',
+      'o4-mini', 'gpt-4o', 'gemini-2.0-pro', 'gemini-2.0-flash', 'deepseek-r1', 'deepseek-chat']) {
+      assert.equal(resolveEffortLevel({ model: { id } }), null, id);
+    }
+    assert.equal(resolveEffortLevel({ model: { display_name: 'Claude 3.5 Sonnet' } }), null);
   });
 
   it('uses config defaultEffortLevel as final fallback', () => {
-    const data = { model: { id: 'unknown-model-xyz' } };
+    const data = { model: { id: 'claude-opus-4' } };
     const config = { defaultEffortLevel: 'High' };
     assert.equal(resolveEffortLevel(data, config), 'high');
   });
@@ -147,9 +95,9 @@ describe('resolveEffortLevel', () => {
     assert.equal(resolveEffortLevel({ reasoning_effort: 'ultra' }), 'ultracode');
   });
 
-  it('rejects non-whitelisted effort values and falls through to inference', () => {
+  it('rejects non-whitelisted effort values without guessing', () => {
     const data = { reasoning_effort: 'INVALID_EFFORT_XYZ', model: { id: 'gpt-5-turbo' } };
-    assert.equal(resolveEffortLevel(data), 'high');
+    assert.equal(resolveEffortLevel(data), null);
   });
 
   it('rejects an injected effort value from any source', () => {
@@ -270,6 +218,11 @@ describe('resolveEffortLevel transcript signal', () => {
     content: [{ type: 'input_text', text: `<local-command-stdout><system-reminder data-role="ultra_effort_${marker}">\n</system-reminder></local-command-stdout>` }],
     providerData: { skipRun: true },
   });
+  const commandOutput = (text) => ({
+    type: 'message', role: 'user', providerData: { skipRun: true },
+    content: [{ type: 'input_text', text: `<local-command-stdout>${text}</local-command-stdout>` }],
+  });
+  const unsupportedMax = commandOutput('`max` is not supported by the current model. Supported: `low` / `medium` / `high`. (or `ultracode`).');
   const echoEntry = (type, role) => ({
     type, role,
     content: [{ type: 'text', text: 'analyzing <command-name>/effort</command-name><command-args>xhigh</command-args> markers' }],
@@ -333,6 +286,69 @@ describe('resolveEffortLevel transcript signal', () => {
     useSettings('max');
     const transcriptPath = writeTranscript([effortCommand('high'), usageLine]);
     assert.equal(resolveEffortLevel(dataWithTranscript(transcriptPath)), 'high');
+  });
+
+  it('keeps the last accepted effort across consecutive rejected attempts', () => {
+    useSettings('high');
+    const transcriptPath = writeTranscript([
+      effortCommand('low'), commandOutput('Model reasoning effort set to `low`.'),
+      effortCommand('max'), unsupportedMax,
+      effortCommand('maximum'), commandOutput('Invalid effort level: `maximum`. Allowed: low / medium / high.'),
+      effortCommand('ultracode'), commandOutput('`/effort ultracode` is unavailable: Dynamic Workflows are disabled in this environment.\n\nTo enable, unset ...'),
+    ]);
+    assert.equal(resolveEffortLevel(dataWithTranscript(transcriptPath)), 'low');
+    fs.appendFileSync(transcriptPath, JSON.stringify(effortCommand('medium')) + '\n');
+    assert.equal(resolveEffortLevel(dataWithTranscript(transcriptPath)), 'medium');
+  });
+
+  it('keeps ultracode when switching to an unsupported level fails', () => {
+    const transcriptPath = writeTranscript([stdoutRecord('enter'), effortCommand('max'), unsupportedMax]);
+    assert.equal(resolveEffortLevel(dataWithTranscript(transcriptPath)), 'ultracode');
+  });
+
+  it('discards a rejected attempt even if a refresh preceded its result', () => {
+    useSettings('low');
+    const transcriptPath = writeTranscript([effortCommand('max')]);
+    const data = dataWithTranscript(transcriptPath);
+    assert.equal(resolveEffortLevel(data), 'max');
+    fs.appendFileSync(transcriptPath, JSON.stringify(unsupportedMax) + '\n');
+    assert.equal(resolveEffortLevel(data), 'low');
+    fs.appendFileSync(transcriptPath, JSON.stringify(usageLine) + '\n');
+    assert.equal(resolveEffortLevel(data), 'low');
+  });
+
+  it('retains the cached level outside the tail when a new attempt is rejected', () => {
+    useSettings('high');
+    const transcriptPath = writeTranscript([effortCommand('low'), usageLine]);
+    const data = dataWithTranscript(transcriptPath);
+    assert.equal(resolveEffortLevel(data), 'low');
+    const padding = JSON.stringify({ ...usageLine, content: 'x'.repeat(270000) });
+    fs.appendFileSync(transcriptPath, padding + '\n' + JSON.stringify(effortCommand('max')) + '\n');
+    assert.equal(resolveEffortLevel(data), 'max');
+    fs.appendFileSync(transcriptPath, JSON.stringify(unsupportedMax) + '\n');
+    assert.equal(resolveEffortLevel(data), 'low');
+  });
+
+  it('clears stale cached attempts when the full transcript shows only a rejection', () => {
+    useSettings('low');
+    const transcriptPath = writeTranscript([effortCommand('max'), unsupportedMax]);
+    const statePath = require('../../runtime/paths.js').getSessionEffortStatePath(transcriptPath);
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    fs.writeFileSync(statePath, JSON.stringify({ version: 1, effort: 'max' }));
+    assert.equal(resolveEffortLevel(dataWithTranscript(transcriptPath)), 'low');
+    assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).effort, null);
+  });
+
+  it('only pairs a matching adjacent skipRun user rejection with the command', () => {
+    for (const after of [
+      [{ ...unsupportedMax, role: 'assistant' }],
+      [{ ...unsupportedMax, providerData: {} }],
+      [usageLine, unsupportedMax],
+      [commandOutput('`high` is not supported by the current model.')],
+    ]) {
+      const transcriptPath = writeTranscript([effortCommand('low'), effortCommand('max'), ...after]);
+      assert.equal(resolveEffortLevel(dataWithTranscript(transcriptPath)), 'max');
+    }
   });
 
   it('ignores empty-args /effort records (picker open) and keeps the older signal', () => {

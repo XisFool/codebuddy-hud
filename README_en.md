@@ -8,7 +8,7 @@
 
 > A compact statusLine HUD and plugin for **CodeBuddy Code**, delivering an event-driven terminal dashboard experience inspired by Claude Code's `cc-hud`.
 >
-> Refreshes after host session events to display model & reasoning effort, Git branch, context tokens, prompt cache hit rate, diff stats, session spend (credits), and tool activity in strict ≤3 lines of ANSI.
+> The HUD refreshes at startup and on host events. Up to three lines show model and reasoning effort, Git branch, context tokens, recent prompt cache hit rate, diff stats, session credit totals, and tool activity.
 >
 > Built entirely on Node.js built-in modules (zero npm dependencies). Pushes to master/main, pull requests, and the daily schedule are verified by a **macOS / Linux / Windows × Node 18/20/22** matrix running unit tests and install verification.
 
@@ -41,10 +41,10 @@ Context Token 249k/1M [###-------] 25%  |  out 1.1k  |  cache 96.8%
 ### Layout breakdown
 
 - **Line 1 (identity)**: model name, reasoning effort (e.g. `● max`), Git branch (`*` means uncommitted changes), workspace directory name, current permission mode.
-- **Line 2 (resources)**: current context input usage, context window bar and percentage (numerator aligned with the host's `used_percentage`), output tokens and recent prompt cache hit rate (sliding window aggregation); after compact, stale host data is marked as waiting for a fresh usage report.
-- **Line 3 (session activity)**: diff stats `Δ +N -M` (falls back to `[D]` on ASCII terminals), actual session spend (credits, falling back to `$USD` when unavailable), session duration, current AI action, and completed tool-call counts (up to 3). Δ / credits / ⏱ are session-baseline totals (reset only by `/clear`), while tool counts are scanned from the current turn's transcript.
+- **Line 2 (resources)** shows context input, window usage, output tokens and recent prompt cache hit rate. The HUD uses `used_percentage` to decide whether to add cached tokens back. If the sum exceeds the known window size, it keeps the raw input count, which can differ from the percentage. When the HUD detects stale usage after `/compact`, it shows `--` for input and waits for fresh data.
+- **Line 3 (session activity)** shows `Δ +N -M` (`[D]` in ASCII), credits, duration, the active tool and completed call counts for up to three tools this turn. Diff stats and duration use a session baseline. Credits and tool activity come from the transcript.
 
-3 lines is a hard cap, aligned with CodeBuddy Code host limits (verified up to v2.186.0+ to truncate stdout at the first three non-empty lines); data-less lines are omitted entirely, while an empty individual field shows a `--` placeholder (e.g. `cache --`).
+CodeBuddy Code 2.191.0 keeps the first three non-empty HUD lines. The HUD omits lines without data and uses `--` for some missing values, such as `cache --`.
 
 ---
 
@@ -70,7 +70,7 @@ powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.c
 curl -fsSL https://raw.githubusercontent.com/XisFool/codebuddy-hud/master/scripts/install.sh | bash
 ```
 
-> **Why not a single plugin install command?** The plugin manifest (`.codebuddy-plugin/plugin.json`) only declares metadata — it does not download runtime files, nor does it write `statusLine` into `settings.json` (the host manifest schema has no such field). The installer script does both.
+> **Why run the installer?** This project's plugin manifest (`.codebuddy-plugin/plugin.json`) contains only metadata. The host manifest schema has no top-level `statusLine` field. The installer downloads the runtime and writes `statusLine.command` to `settings.json`.
 
 The installer:
 
@@ -82,9 +82,9 @@ The installer:
 
 **Idempotent** — re-run the same command anytime to repair drift, upgrade, or clean stale files left by older versions.
 
-**Updating** — `codebuddy-hud --update` checks the latest release and upgrades in one step (re-running the install command also works). Updates are strictly user-initiated; the render path never touches the network.
+**To upgrade**, run `codebuddy-hud --update` or rerun the installer. After writing normal statusLine output, the HUD can check for releases online in the background at 24-hour intervals. This check never installs an update.
 
-**Trigger**: restart CodeBuddy Code after installation and send any message. The host debounces ~300ms after session events before refreshing, and idle sessions render nothing, so an empty bottom line right after opening a session is expected.
+**Restart CodeBuddy Code after installation.** The statusLine manager schedules a refresh on startup, even before you send a message.
 
 **Restricted network, offline, or self-hosted release source**: see [docs/install-advanced.md](docs/install-advanced.md) for mirror acceleration, git-clone local install, and fork installs.
 
@@ -109,10 +109,10 @@ Get-Content "$env:USERPROFILE\.codebuddy\settings.json"
 
 > Below, `codebuddy-hud` is shorthand for the entry point: the one-command install registers PATH automatically; if that did not take effect, make sure `~/.local/bin` is in PATH or use the full paths above.
 
-The following are normal degradations, not install failures:
+**What to expect**
 
-- Empty bottom line while the session is idle — the host only refreshes after session events; send a message and the HUD appears.
-- `cache --` or missing credits — the current provider returned no telemetry for those fields, or the transcript scan is incomplete; the HUD degrades or hides values per contract and never fabricates data.
+- `--status` uses sample data. Check the interactive session to confirm the host actually invokes the HUD. There is no idle polling. If the HUD stays blank, see the diagnostics below.
+- `cache --` means the recent hit rate is unavailable. Credits stay hidden while scanning or when records are missing. In CodeBuddy Code 2.191.0, `cost` omits `credits` and sets `total_cost_usd` to 0. Transcript totals may miss or double-count charges. Use provider records for billing.
 
 ---
 
@@ -124,11 +124,11 @@ codebuddy-hud --doctor   # checks Node, settings.json and statusLine target, ter
 
 | Symptom | Fix |
 | :--- | :--- |
-| No HUD at the bottom | Send any message to trigger a refresh; if it still fails, run `--doctor` to check the configured target |
+| HUD stays blank | Run `codebuddy-hud --doctor` to check the command path. Search host logs for `Status line command failed` and check the exit code, stdin errors or timeouts. |
 | ⏱ Duration or tool activity doesn't tick in real time | Normal behavior — see "Host Refresh Mechanism & Constraints" |
 | Garbled or box characters | Run `chcp 65001` to switch to UTF-8; if still incompatible set `CODEBUDDY_HUD_FORCE_ASCII=1`, or `CODEBUDDY_HUD_FORCE_UNICODE=1` to force Unicode |
 | `cache --` / no spend data | Normal degradation when telemetry fields are unavailable — see "Verify" |
-| Δ / duration behavior after `/clear` | The host switches to a new transcript; the HUD rebuilds its baseline and resets Δ / duration, taking effect on the next message |
+| Δ and duration after `/clear` | The host switches sessions and transcripts. The HUD establishes a new baseline on the first refresh of that session and hides zero values. |
 | Inspecting low-level errors | Check `~/.codebuddy/codebuddy-hud-error.log` (auto-rotates past 1MB) |
 
 ---
@@ -177,13 +177,13 @@ You can also describe the change inside a CodeBuddy Code session (the bundled `h
 
 ## Official 4th-Line Footer Mode (`--footer`)
 
-CodeBuddy Code (supported since v2.182.0, verified in v2.187.0) renders its own 4th-line footer beneath the 3-line HUD, configurable via `tui.statusLine` in `~/.codebuddy/settings.json`:
+CodeBuddy Code renders its native footer separately below the HUD. The actual line count depends on HUD content and terminal layout. All three modes were tested in interactive sessions on 2.191.0.
 
 | Mode | Effect | `tui.statusLine` in `settings.json` |
 | :--- | :--- | :--- |
-| `full` (default) | 4 lines (3-line HUD + full official 4th line) | Removes `tui.statusLine` (and removes `tui` if it becomes `{}`) |
-| `clean` (recommended) | 4 lines (hides duplicate `model`/`reasoning`, keeps shortcuts, `agents`, permission hints, etc.) | `["agents", "shortcuts", "permission", "thinking", "shells", "context-remaining", "tokens"]` |
-| `off` (pure 3-line) | 3-line HUD only (hides all configurable official footer segments) | `[]` |
+| `full` (default) | Show the host's default footer | Removes `tui.statusLine` and removes `tui` if it becomes `{}` |
+| `clean` (recommended) | Hide the native model and effort, keep shortcuts, permission hints and other selected segments | `["agents", "shortcuts", "permission", "thinking", "shells", "context-remaining", "tokens"]` |
+| `off` | Hide all configurable native footer segments and keep the HUD | `[]` |
 
 ```bash
 codebuddy-hud --footer          # Interactive: ↑/↓ live preview of 4th-line state, 1-3 to jump, Enter to confirm, Esc to cancel
@@ -206,7 +206,7 @@ HUD configs use strict JSON (no comments or trailing commas). A file larger than
   "theme": "ocean",
   "themeMode": "auto",
   "language": "en",
-  "defaultEffortLevel": "medium",
+  "defaultEffortLevel": null,
   "thresholds": {
     "warning": 0.7,
     "critical": 0.9
@@ -236,7 +236,7 @@ HUD configs use strict JSON (no comments or trailing commas). A file larger than
 ```
 
 - `language`: UI language, `zh` or `en` (default `en`; any other value auto-detects from the system locale).
-- `defaultEffortLevel`: fallback reasoning effort when none is captured; options: `low`, `medium`, `high`, `xhigh`, `max`, `ultracode`.
+- `defaultEffortLevel` defaults to `null`. When effort is unknown, the HUD shows `--` without guessing from the model name. You can explicitly set `low`, `medium`, `high`, `xhigh`, `max`, or `ultracode` as a display fallback. This does not change model requests. An existing explicit `"medium"` still applies until you remove the key or set it to `null`.
 - `thresholds`: warning/critical thresholds for the context bar; `cacheHitThresholds`: color-grading thresholds for cache hit rate.
 - `display.*`: per-segment switches and display parameters. The host hard-truncates output at 3 lines, so a `maxLines` above 3 shows nothing extra — keep the default; `toolActivityTailBytes` is the reverse-scan byte budget for tool activity (values below `64` reset to `16384`, capped at `262144`); `unicode` accepts `auto` / `true` / `false`.
 
@@ -244,8 +244,8 @@ HUD configs use strict JSON (no comments or trailing commas). A file larger than
 
 | Variable | Purpose |
 | :--- | :--- |
-| `CODEBUDDY_HOME` | Overrides the `~/.codebuddy` host directory (install, state, skills, cache) |
-| `CODEBUDDY_SETTINGS_PATH` | Overrides the host `settings.json` path |
+| `CODEBUDDY_HOME` | Override the `~/.codebuddy` directory used by the HUD for installation, state, skills and cache |
+| `CODEBUDDY_SETTINGS_PATH` | Select the `settings.json` file the HUD reads and writes. Check that the host uses the same file. |
 | `CODEBUDDY_HUD_DIR` | Overrides the runtime install directory (bootstrap) |
 | `CODEBUDDY_HUD_VERSION` | Sets the release tag for bootstrap installation; `--update` resolves the latest release |
 | `CODEBUDDY_HUD_MIRROR` | Prefixes install, update, and tag-lookup URLs with a mirror |
@@ -253,6 +253,7 @@ HUD configs use strict JSON (no comments or trailing commas). A file larger than
 | `CODEBUDDY_HUD_LATEST_RELEASE_URL` | Overrides the Latest Release lookup URL (legacy alias `CODEBUDDY_HUD_REMOTE_PKG_URL`) |
 | `CODEBUDDY_HUD_RAW_BASE` | Directly sets the runtime download source and skips tag lookup |
 | `CODEBUDDY_HUD_NO_PATH` | Set to `1` to skip automatic PATH registration during install |
+| `CODEBUDDY_HUD_NO_UPDATE_CHECK` | Set to `1` to disable background version checks |
 | `CODEBUDDY_HUD_FORCE_ASCII` / `CODEBUDDY_HUD_FORCE_UNICODE` | Forces ASCII / Unicode glyphs |
 | `CODEBUDDY_HUD_NO_GIT_CACHE` | Set to `1` to bypass the persistent Git cache |
 
@@ -288,13 +289,24 @@ Usage of the mirror and fork variables is covered in [docs/install-advanced.md](
 
 ## Host Refresh Mechanism & Constraints
 
-**Why doesn't the ⏱ duration tick like a stopwatch, and why doesn't tool activity update in real time during long-running commands?** This is the architectural contract of CodeBuddy Code, not a HUD bug:
+**Why don't duration and tool activity update every second?** The statusLine manager in CodeBuddy Code **2.191.0** refreshes on events and does not poll while idle.
 
-- The host spawns a one-off child process per refresh, pipes JSON via stdin, and captures stdout, with a **5000ms wall-clock hard timeout** that kills the process and clears the statusLine.
-- The host has no periodic timers; it invokes the statusLine only after **session / result / permission / settings / cost / runtimeModelChanged** events, with a **300ms debounce**. stdout capture is capped at 10240 UTF-16 characters and only the first 3 non-empty lines are kept.
-- The host does not poll periodically; during long-running tools, streaming generation, or idle input it does not trigger extra refreshes — refreshes remain driven only by the six discrete event streams (session / result / permission / settings / cost / runtimeModelChanged).
+- **Scheduling.** Startup schedules a refresh. The manager then listens for `session`, `result`, `permission`, `settings`, `cost` and `runtimeModelChanged`. Each trigger resets a **300 ms** timer. Model changes trigger a refresh only for the current session.
+- **Output.** The host starts a child process for each invocation and sends JSON on stdin. If the text collected so far is shorter than **10,240 UTF-16 code units**, the host appends the entire next stdout chunk. The total can exceed that threshold. On success, the host trims each line and keeps the first three non-empty lines.
+- **Timeouts and ordering.** If the **5-second** timeout callback runs before the child's `close` handler, the host attempts to stop the child and hides the HUD, even if the child has exited. A successful refresh restores it. Overlapping runs can finish out of order and an older result can replace a newer one.
 
-Verified up to CodeBuddy Code **v2.186.0** (re-verified 2026-11-25; `v2.186.0` added `runtimeModelChanged` for immediate refresh on runtime model switches). HUD rendering is ~200ms p50 (0.15–0.32s through the `.cmd` shim). See [docs/architecture.md](docs/architecture.md) §4 and §7 for the full host contract and failure matrix.
+Verified against the 2.191.0 package and isolated Windows CLI sessions. See [architecture and troubleshooting](docs/architecture.md) §4 and §7 for reproduction details.
+
+### Why does reasoning effort differ from the model picker or native footer?
+
+In an isolated test with CodeBuddy Code **2.191.0**, we switched from `max` to a custom model supporting `low / medium / high`. The picker showed `Low`. Pressing Enter left the native footer at `max`, while the local mock endpoint received `high` in the main request. The host can adjust effort to model capabilities. None of these displays alone confirms the value sent.
+
+| Symptom | What to check |
+| --- | --- |
+| Enter skips the remembered level | Adjust the level with the arrow keys before confirming. The picker can remember an adjustment even after Esc. |
+| Changing only the Session level on the same model leaves the HUD unchanged | The host may skip the refresh. Even on the next refresh, both the statusLine input and the `/model` confirmation can omit the session level. |
+| The model rejects `/effort max` | Check the command result. If the last accepted level was `low`, the HUD keeps `low` once a refresh reads the rejection. |
+| The HUD shows an old level or another session's choice | A previous `/effort` in this session can take priority over a later `/model` selection. Another session can also overwrite global settings. Check the latest `/effort` result before setting a supported level again. Standard `/effort` levels update global settings. |
 
 ---
 

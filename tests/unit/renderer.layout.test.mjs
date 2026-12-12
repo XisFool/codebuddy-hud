@@ -59,6 +59,12 @@ const defaultConfig = {
 };
 
 describe('renderHUD', () => {
+  it('shows only -- for unknown effort without a medium icon', () => {
+    const config = { ...defaultConfig, defaultEffortLevel: null, display: { ...defaultConfig.display, unicode: true } };
+    const first = renderHUD(fullPayload, config).split('\n')[0].replace(/\x1b\[[0-9;]*m/g, '');
+    assert.ok(first.startsWith('GPT-5.5 -- '), first);
+  });
+
   it('renders 3 lines for full payload', () => {
     const output = renderHUD(fullPayload, defaultConfig);
     const lines = output.split('\n');

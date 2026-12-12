@@ -44,35 +44,6 @@ function getSettingsReasoningEffort() {
   return effort;
 }
 
-const MODEL_EFFORT_MAP = [
-  { pattern: /\bo[13]\b/i, effort: 'max' },
-  { pattern: /\bo4-mini\b/i, effort: 'high' },
-  { pattern: /\bgpt-?5/i, effort: 'high' },
-  { pattern: /\bgpt-?4o?\b/i, effort: 'medium' },
-  { pattern: /\bclaude.*sonnet/i, effort: 'high' },
-  { pattern: /\bclaude.*opus/i, effort: 'max' },
-  { pattern: /\bclaude.*haiku/i, effort: 'medium' },
-  { pattern: /\bgemini.*pro/i, effort: 'high' },
-  { pattern: /\bgemini.*flash/i, effort: 'medium' },
-  { pattern: /\bdeepseek.*r1/i, effort: 'max' },
-  { pattern: /\bdeepseek/i, effort: 'medium' },
-];
-
-function inferEffortFromModel(cbData) {
-  const modelId = (cbData && cbData.model && (cbData.model.id || cbData.model.display_name)) || '';
-  if (!modelId) return null;
-  for (const entry of MODEL_EFFORT_MAP) {
-    if (entry.pattern.test(modelId)) return entry.effort;
-  }
-  return null;
-}
-
-/**
- * Resolve model thinking/effort level (low, medium, high, xhigh, max, ultracode).
- * @param {object} cbData
- * @param {object} [config]
- * @returns {string|null}
- */
 const VALID_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
 
 const EFFORT_ALIASES = {
@@ -110,8 +81,8 @@ function normalizeEffort(value) {
 // `type:'message'` / `role:'user'` records flagged `providerData.skipRun`:
 //   1. the command record whose whole text is `<command-name>/effort
 //      </command-name><command-args>LEVEL</command-args>`,
-//   2. its stdout record carrying a `data-role="ultra_effort_enter"` /
-//      `"ultra_effort_exit"` system reminder.
+//   2. its stdout record, which may reject that attempt or carry an
+//      ultra_effort_enter / ultra_effort_exit system reminder.
 // Entries are parsed structurally and scanned newest-first. Raw text matching
 // is NOT viable: reasoning / tool-call / assistant entries routinely echo
 // these marker strings in agent sessions (measured on a real session: every
@@ -161,7 +132,8 @@ function writeSessionEffortState(transcriptPath, effort) {
 
 const EFFORT_COMMAND_RE = /^<command-name>\/effort<\/command-name><command-args>([^<]{0,40})<\/command-args>$/;
 
-function entryText(entry) {
+function localCommandText(entry) {
+  if (entry?.type !== 'message' || entry.role !== 'user' || entry.providerData?.skipRun !== true) return '';
   if (typeof entry.content === 'string') return entry.content;
   if (!Array.isArray(entry.content)) return '';
   let text = '';
@@ -171,20 +143,39 @@ function entryText(entry) {
   return text;
 }
 
+// Only the command's own adjacent stdout can invalidate an otherwise valid
+// argument. Older transcripts may have just the command and no result.
+function isRejectedEffort(line, argument) {
+  if (!line || !line.includes('<local-command-stdout>')) return false;
+  let entry;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return false;
+  }
+  const output = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/.exec(localCommandText(entry).trim());
+  if (!output) return false;
+  const text = output[1].trim().toLowerCase();
+  const level = argument.trim().toLowerCase();
+  return text.startsWith(`\`${level}\` is not supported by the current model.`)
+    || text.startsWith(`invalid effort level: \`${level}\`.`)
+    || (level === 'ultracode' && text.startsWith('`/effort ultracode` is unavailable:'));
+}
+
 // Returns { decisive, value }: value is a whitelisted effort level, or null
 // when the newest record proves no session override (e.g. ultracode exited).
 // Non-decisive results keep the scan going at older records.
-function decideEffortFromEntry(entry) {
-  if (!entry || entry.type !== 'message' || entry.role !== 'user') return { decisive: false, value: null };
-  if (!entry.providerData || entry.providerData.skipRun !== true) return { decisive: false, value: null };
-  const text = entryText(entry);
+function decideEffortFromEntry(entry, nextLine) {
+  const text = localCommandText(entry);
   const command = EFFORT_COMMAND_RE.exec(text.trim());
   if (command) {
     // An empty or non-whitelisted argument (picker opened, a rejected level,
     // or the host's own unresolved `${level}` template) never changed the
     // session state, so older records still describe the current effort.
     const normalized = normalizeEffort(command[1]);
-    return normalized ? { decisive: true, value: normalized } : { decisive: false, value: null };
+    if (!normalized) return { decisive: false, value: null };
+    if (isRejectedEffort(nextLine, command[1])) return { decisive: false, rejected: true };
+    return { decisive: true, value: normalized, provisional: !nextLine };
   }
   if (text.includes('ultra_effort_exit')) return { decisive: true, value: null };
   if (text.includes('ultra_effort_enter')) return { decisive: true, value: 'ultracode' };
@@ -201,10 +192,14 @@ function scanChunkForEffortSignal(fd, offset, length) {
     }
     const lines = buf.toString('utf8', 0, bytesRead).split('\n');
     let scanned = 0;
+    let followingLine;
+    let sawRejection = false;
     for (let i = lines.length - 1; i >= 0 && scanned < EFFORT_SIGNAL_MAX_LINES; i--) {
       const line = lines[i].trim();
       if (!line) continue;
       scanned++;
+      const nextLine = followingLine;
+      followingLine = line;
       if (!line.includes('/effort') && !line.includes('ultra_effort') && !line.includes('reasoningEffort')) continue;
       let entry;
       try {
@@ -212,8 +207,13 @@ function scanChunkForEffortSignal(fd, offset, length) {
       } catch {
         continue; // partial first line of the window or a corrupt line
       }
-      const decision = decideEffortFromEntry(entry);
+      const decision = decideEffortFromEntry(entry, nextLine);
       if (decision.decisive) return decision;
+      if (decision.rejected) sawRejection = true;
+    }
+    // A complete scan can also clear a rejected value cached by older HUDs.
+    if (sawRejection && offset === 0 && scanned < EFFORT_SIGNAL_MAX_LINES) {
+      return { decisive: true, value: null };
     }
     return { decisive: false, value: null };
   } catch {
@@ -248,7 +248,9 @@ function getTranscriptEffortSignal(transcriptPath, cwd) {
     const tailOffset = size - tailLen;
     const tailDecision = scanChunkForEffortSignal(fd, tailOffset, tailLen);
     if (tailDecision.decisive) {
-      writeSessionEffortState(resolved, tailDecision.value);
+      // A refresh can land between the command and its rejection. Keep the
+      // previous cache until another record follows the command.
+      if (!tailDecision.provisional) writeSessionEffortState(resolved, tailDecision.value);
       return tailDecision.value;
     }
 
@@ -281,6 +283,12 @@ function getTranscriptEffortSignal(transcriptPath, cwd) {
   }
 }
 
+/**
+ * Resolve model thinking/effort level (low, medium, high, xhigh, max, ultracode).
+ * @param {object} cbData
+ * @param {object} [config]
+ * @returns {string|null}
+ */
 function resolveEffortLevel(cbData, config) {
   if (!cbData) return null;
 
@@ -292,10 +300,8 @@ function resolveEffortLevel(cbData, config) {
     if (effort) return effort;
   }
 
-  // Session-scoped override from the transcript. Mirrors the host's own
-  // resolveEffectiveLevel order: the session selection wins over the
-  // settings.json reasoningEffort fallback. This is what keeps `ultracode`
-  // (which is never persisted to settings) visible on Line 1.
+  // Prefer session evidence for modes like ultracode. The host omits the
+  // level from /model confirmations, so a previous /effort can still be stale.
   effort = getTranscriptEffortSignal(
     cbData.transcript_path,
     cbData.cwd || (cbData.workspace && cbData.workspace.current_dir),
@@ -303,9 +309,6 @@ function resolveEffortLevel(cbData, config) {
   if (effort) return effort;
 
   effort = normalizeEffort(getSettingsReasoningEffort());
-  if (effort) return effort;
-
-  effort = inferEffortFromModel(cbData);
   if (effort) return effort;
 
   return normalizeEffort(config && config.defaultEffortLevel);

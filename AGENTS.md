@@ -55,6 +55,7 @@ node runtime/bin/codebuddy-hud.js --status
 11. **宿主刷新故障**：5s 超时回调可能先于 `close` 执行，导致已退出的 HUD 被判超时并清空状态栏。日志搜 `Status line command failed` 并核对具体错误。旧内容覆盖新内容还可能来自并发刷新乱序。两种复现见 architecture §4。
 12. **技能与更新**：`--setup` 挂载 `skills/hud-config`（Junction/软链/复制三级降级），`--uninstall` 对称清理；渲染主进程保持零网络阻塞与零 `child_process` 预加载，仅在正常 statusLine `stdout` 写出后按 24h TTL 节流 `detached` 派生后台检查子进程写 `codebuddy-hud-update-status.json`（`CODEBUDDY_HUD_NO_UPDATE_CHECK=1` 可禁用），细节见 module-reference §21。
 13. **Git**：Direct HEAD 零派生；`execFileSync` 免 shell（200ms）；10s 正缓存、无 HEAD 的 60s 失败负缓存、非 git 不派生；`child_process` 懒加载。细节见 module-reference §12。
+14. **推理档位排查（2.191.0）**：先确认 statusLine 是否被调用，同模型 Session 改档可能不刷新。再分别核对 `/model` 面板、原生底栏和主请求，隔离自定义模型直接回车实测依次为 `Low`、`max`、`high`。`model` 仅含 `id/display_name`，切换回执不含档位。检查旧 `/effort` 及其相邻拒绝回执、其他会话对全局设置的写入。复现与解析顺序见 [README](README.md#为什么推理档位和-model-面板或原生底栏不同) 和 [module-reference §8](docs/module-reference.md#8-runtimemodel-infojs--推理强度归一化与-credits-解析)。
 
 ## 提交与发布
 
