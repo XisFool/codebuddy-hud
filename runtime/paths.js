@@ -2,7 +2,6 @@
 
 const path = require('path');
 const os = require('os');
-const crypto = require('crypto');
 
 function getCodeBuddyHome() {
   const home = os.homedir();
@@ -56,17 +55,21 @@ function normalizePlatformPath(p) {
   }
 }
 
+function stateDigest(value) {
+  return require('crypto').createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
 // Keep usage checkpoints independent for each transcript. The HUD is spawned
 // by the host for every refresh and multiple workspaces may refresh at once;
 // a single shared checkpoint would allow one transcript to overwrite another.
 function getTranscriptUsageStatePath(transcriptPath) {
   const normalized = normalizePlatformPath(transcriptPath);
-  const digest = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+  const digest = stateDigest(normalized);
   return path.join(getTranscriptUsageStateDir(), `${digest}.json`);
 }
 
 function getSessionStatsStatePath(identity) {
-  const digest = crypto.createHash('sha256').update(String(identity || ''), 'utf8').digest('hex');
+  const digest = stateDigest(String(identity || ''));
   return path.join(getSessionStatsStateDir(), `${digest}.json`);
 }
 
@@ -75,13 +78,13 @@ function getSessionStatsStatePath(identity) {
 // handoff-*.json 文件（uninstall 按整目录 rmSync 兜底覆盖）。
 function getSessionStatsHandoffPath(cwd) {
   const normalized = normalizePlatformPath(cwd);
-  const digest = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+  const digest = stateDigest(normalized);
   return path.join(getSessionStatsStateDir(), `handoff-${digest}.json`);
 }
 
 function getSessionEffortStatePath(transcriptPath) {
   const normalized = normalizePlatformPath(transcriptPath);
-  const digest = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+  const digest = stateDigest(normalized);
   return path.join(getSessionStatsStateDir(), `effort-${digest}.json`);
 }
 

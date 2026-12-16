@@ -76,7 +76,7 @@ The installer:
 
 1. Resolves the latest release `tag_name` and pins the runtime to that release (downloads retry up to 3 times with 1s, 2s backoff; `bootstrap.js` itself is still fetched from master).
 2. Deploys the runtime to `~/.codebuddy/codebuddy-hud-runtime/` (core code in the `runtime/` subdirectory).
-3. Backs up and writes `statusLine.command` into `~/.codebuddy/settings.json`; on Windows, also generates a `.cmd` shim with the Node absolute path baked in (PATH-independent).
+3. Backs up and writes `statusLine.command` in `~/.codebuddy/settings.json`. On Windows, setup tests direct launch with the absolute Node path and falls back to the `.cmd` shim if the check fails. Both work independently of PATH.
 4. Registers PATH: on Windows, appends to the user-level registry PATH; on macOS/Linux, symlinks into `~/.local/bin` if it is in PATH. Skip with `CODEBUDDY_HUD_NO_PATH=1`.
 5. Mounts the `hud-config` skill at `~/.codebuddy/skills/hud-config/` (Junction on Windows, symlink on POSIX, falling back to a copy), so you can switch themes and customize the display in natural language inside a session.
 
@@ -223,6 +223,7 @@ HUD configs use strict JSON (no comments or trailing commas). A file larger than
     "showDuration": true,
     "showToolActivity": true,
     "showGitBranch": true,
+    "showGitDirty": true,
     "showCurrentDir": true,
     "showVersion": false,
     "showPermissionMode": true,
@@ -239,6 +240,8 @@ HUD configs use strict JSON (no comments or trailing commas). A file larger than
 - `defaultEffortLevel` defaults to `null`. When effort is unknown, the HUD shows `--` without guessing from the model name. You can explicitly set `low`, `medium`, `high`, `xhigh`, `max`, or `ultracode` as a display fallback. This does not change model requests. An existing explicit `"medium"` still applies until you remove the key or set it to `null`.
 - `thresholds`: warning/critical thresholds for the context bar; `cacheHitThresholds`: color-grading thresholds for cache hit rate.
 - `display.*`: per-segment switches and display parameters. The host hard-truncates output at 3 lines, so a `maxLines` above 3 shows nothing extra — keep the default; `toolActivityTailBytes` is the reverse-scan byte budget for tool activity (values below `64` reset to `16384`, capped at `262144`); `unicode` accepts `auto` / `true` / `false`.
+
+**Show only the Git branch** by setting `"showGitDirty": false` under `display`. The HUD reads HEAD directly and skips `git status` and the Git cache. This hides the `*` marker for uncommitted changes and keeps the line 3 edit counts. The default is `true`. Setting `showGitBranch` to `false` skips all Git checks.
 
 ### Environment variables
 
@@ -281,7 +284,7 @@ Usage of the mirror and fork variables is covered in [docs/install-advanced.md](
 
 ## Cross-platform notes
 
-- **Windows**: the `.cmd` shim bakes in the Node absolute path and injects `@chcp 65001` when a non-ASCII path is detected; avoid placing the repo or runtime in directories containing spaces or quotes.
+- **Windows** setup and upgrades report `direct Node.js` or `.cmd shim`. A Node path with spaces, unsupported path characters or a failed startup check selects the shim. Setup always keeps the shim for manual use. Rerun `--setup` to repeat the check after changing your Node path or terminal encoding.
 - **ASCII fallback**: when the terminal does not support Unicode, the HUD switches to plain ASCII symbols with no loss of functionality.
 - **macOS / Linux**: invoke the entry directly with `node`; no shim is needed.
 
@@ -321,9 +324,12 @@ node runtime/bin/codebuddy-hud.js --setup   # Register with the local CodeBuddy
 npm link                                    # Optional: global codebuddy-hud command
 
 npm test && npm run verify && npm run verify:install   # Full verification
+npm run benchmark                            # Optional, requires Git with init -b
 ```
 
 CI runs the 3 OS × Node 18/20/22 matrix on pushes to master/main, pull requests, and the daily schedule: `npm test` (unit tests), `npm run verify` (E2E: payload rendering, CLI command shapes, edge cases), and `npm run verify:install` (real install/uninstall in an isolated host; CI invokes `node scripts/verify-install.js` directly).
+
+The benchmark uses a temporary repository, synthetic transcripts and an isolated runtime. It warms up each case three times, then alternates cases for 30 samples each. It reports P50, P95 and maximum process duration in milliseconds, plus failures. The Windows launcher comparison includes the host shell. Other cases run Node directly. All timings exclude the host’s roughly 300 ms debounce.
 
 References:
 

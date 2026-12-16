@@ -195,7 +195,7 @@ sequenceDiagram
 The HUD scans the transcript tail for recent API usage and tool activity. The cache badge aggregates `sum(hitTokens) / sum(promptTokens)` within the scan window. Session Credits use a separate forward scan (§5.4). In the v2.188.0 source, the host skips compact-agent usage when selecting the latest snapshot. After `/compact` it can therefore return the previous API call’s usage. The HUD checks transcript history and hides input when it identifies a stale snapshot. This finding and the `/clear` behavior below were checked in the release code. The audit did not replay either command in a signed-in session. Field selection and scan limits are documented in [module-reference.md §10](module-reference.md#10-runtimetranscriptjs--逆向滑窗遥测与-checkpoint-状态机).
 
 ### 5.2 Git Branch & Status Non-Blocking Probing (`git.js`)
-The goal is that no frame pays subprocess cost for Git: `.git/HEAD` is read directly with zero spawns, a shell-free `git status` with a short timeout runs only when dirty state is needed, tiered positive/negative caches stop failures and non-repo directories from respawning, and `child_process` is lazy-loaded. Exact timeouts, TTLs and `CODEBUDDY_HUD_NO_GIT_CACHE` semantics are in [module-reference.md §12](module-reference.md#12-runtimegitjs--git-分支与状态探测器).
+Set `display.showGitBranch` to `false` to skip Git detection. With only `display.showGitDirty` disabled, the HUD reads HEAD directly and skips the Git cache and subprocesses. By default the HUD runs `git status` without a shell on cache misses and caches both successful and failed lookups. See [module-reference.md §12](module-reference.md#12-runtimegitjs--git-分支与状态探测器) for timeouts and cache rules.
 
 ### 5.3 Session Baseline Tracking & `/clear` Detection (`session-stats.js`)
 `/clear` creates a session, makes it current and selects its transcript by session ID, but cumulative lines, duration and tokens in the payload can drop non-monotonically or retain stale history. The HUD therefore persists a session baseline and rebuilds it when a reset signal appears (context cliff / return to initial / cumulative counters regressing / transcript or session switch / explicit clear signal), so Δ and ⏱ reflect only the current session. An identity miss is simply a new session: the current payload cumulative becomes the new baseline with no cross-identity shared state (the legacy handoff mechanism is retired). Predicates, thresholds and the state schema are in [module-reference.md §11](module-reference.md#11-runtimesession-statsjs--会话基线与-clear-重置状态机) and [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理).
@@ -242,7 +242,8 @@ The host (verified as a hard constant) retains only the first three non-empty st
 
 ## 8. Cross-Platform & Zero-Dependency Guarantees
 
-1. **Windows `.cmd` Shim Path Baking**:
+1. **Windows launcher selection**
+   - On compatible local paths, `--setup` tests direct Node launch through the same shell mechanism as the host. Failed probes select the `.cmd` shim and its code page handling. Setup always creates the shim. Only installation and upgrades run the probe. See [module reference §17](module-reference.md#17-runtimestatusline-installerjs--状态栏注册与-windows-shim-烘焙器).
    - `statusline-installer.js` bakes the exact `process.execPath` into `codebuddy-hud.cmd` during `--setup`.
    - Batch percent characters (`%`) in paths are automatically escaped as `%%` to avoid `cmd.exe` variable substitution corruption.
    - When paths contain non-ASCII characters, `resolveShortPath()` resolves Windows 8.3 short paths and prepends `@chcp 65001 >nul` to prevent `cmd.exe` parse crashes.

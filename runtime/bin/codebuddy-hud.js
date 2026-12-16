@@ -3,9 +3,6 @@
 
 const fs = require('fs');
 const path = require('path');
-const { parseCodeBuddyInput } = require('../parser');
-const { loadConfig } = require('../config');
-const { renderHUD } = require('../renderer');
 const { getErrorLogPath } = require('../paths');
 const { sanitizeTerminalText } = require('../sanitize');
 
@@ -80,7 +77,7 @@ function maybeScheduleBackgroundUpdateCheck() {
 // loop alive past the final write and the <1500ms contract still holds.
 function handleRender(rawStdin, unavailableReason, options = {}) {
   try {
-    const cbData = parseCodeBuddyInput(rawStdin);
+    const cbData = require('../parser').parseCodeBuddyInput(rawStdin);
     if (!cbData) {
       // No payload means nothing renderable. Writing nothing keeps the "never
       // fabricate telemetry" contract, but the host cannot distinguish an empty
@@ -92,7 +89,7 @@ function handleRender(rawStdin, unavailableReason, options = {}) {
       return;
     }
     const cwd = cbData && (cbData.cwd || (cbData.workspace && cbData.workspace.current_dir)) || process.cwd();
-    const config = loadConfig(cwd);
+    const config = require('../config').loadConfig(cwd);
     let updateInfo = null;
     try {
       const { getAvailableUpdate } = require('../update-checker');
@@ -100,7 +97,7 @@ function handleRender(rawStdin, unavailableReason, options = {}) {
     } catch {
       // silently degrade — cached update state must never break rendering
     }
-    const output = renderHUD(cbData, config, { updateInfo });
+    const output = require('../renderer').renderHUD(cbData, config, { updateInfo });
     if (output) {
       process.stdout.write(output + '\n');
     }
@@ -152,7 +149,7 @@ if (args.includes('--version') || args.includes('-v')) {
 } else if (args.includes('--setup')) {
   (async () => {
     try {
-      const { isPresetName, resolveTheme } = require('../config');
+      const { isPresetName, resolveTheme, loadConfig } = require('../config');
       const { isFooterModeName, selectFooterInteractive } = require('../footer-mode');
 
       const themeIdx = args.indexOf('--theme');
@@ -208,7 +205,7 @@ if (args.includes('--version') || args.includes('-v')) {
 } else if (args.includes('--theme')) {
   (async () => {
     try {
-      const { THEME_PRESETS, isPresetName } = require('../config');
+      const { THEME_PRESETS, isPresetName, loadConfig } = require('../config');
       const { getI18n } = require('../lang');
       const { saveUserTheme, printThemesList, selectThemeInteractive } = require('../theme-selector');
       const config = loadConfig(process.cwd());
@@ -251,7 +248,7 @@ if (args.includes('--version') || args.includes('-v')) {
         selectFooterInteractive,
       } = require('../footer-mode');
       const { getI18n } = require('../lang');
-      const config = loadConfig();
+      const config = require('../config').loadConfig();
       const { t } = getI18n(config);
       const footerIdx = args.indexOf('--footer');
       const footerArg = (footerIdx !== -1 && args[footerIdx + 1] !== undefined && !args[footerIdx + 1].startsWith('--')) ? args[footerIdx + 1] : null;

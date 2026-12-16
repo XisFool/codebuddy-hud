@@ -3,15 +3,11 @@
 const path = require('path');
 const { color, bold, dim, formatTokens, createProgressBar, getThemeColor, RESET, formatTurnCacheBadge, metricsFromPromptCache } = require('./renderer/format');
 const { renderDiffSegment } = require('./renderer/diff-render');
-const { renderToolActivity } = require('./renderer/agents-render');
 const { sanitizeTerminalText } = require('./sanitize');
 const { selectGlyphs, supportsUnicode } = require('./encoding');
 const { extractTokenData, extractDiffStats, extractCostData } = require('./parser');
-const { getGitStatus } = require('./git');
 const { resolveEffortLevel, resolveCreditSpend } = require('./model-info');
-const { getRecentToolActivity, getTurnToolActivity, getTurnUsageMetrics, getSessionUsageMetrics, getTurnMetricsAndActivity } = require('./transcript');
 const { getLogicalSessionCostData } = require('./session-stats');
-const { getI18n } = require('./lang');
 
 function renderHUD(cbData, config, options) {
   if (!cbData || !config) return '';
@@ -44,28 +40,27 @@ function renderHUD(cbData, config, options) {
     || disp.showCost !== false
   );
   const needsToolActivity = Boolean(cbData.transcript_path) && disp.showToolActivity !== false;
-  const needsContext = Boolean(tokenData) && disp.showTokenBar !== false;
+  const needsContext = Boolean(cbData.transcript_path && tokenData) && disp.showTokenBar !== false;
+  const transcript = (needsTurnUsage || needsToolActivity || needsContext) ? require('./transcript') : null;
 
   let turnUsage = null;
   let turnActivity = null;
   // Without a transcript there is no independent freshness signal; retain the
   // host payload's normal rendering rather than treating it as stale.
   let contextStatus = cbData.transcript_path ? 'unknown' : 'fresh';
-  if (needsTurnUsage || needsToolActivity || needsContext) {
-    const combined = getTurnMetricsAndActivity(cbData.transcript_path, {
+  if (transcript) {
+    const combined = transcript.getTurnMetricsAndActivity(cbData.transcript_path, {
       cwd,
       tailBytes: disp.toolActivityTailBytes,
       contextWindow: needsContext ? cbData.context_window : undefined,
     });
     turnUsage = combined.turnUsage;
     turnActivity = combined.toolActivity;
-    if (cbData.transcript_path) contextStatus = combined.contextStatus || 'unknown';
+    contextStatus = combined.contextStatus || 'unknown';
   }
 
-  const sessionUsage = (cbData.transcript_path && disp.showCost !== false)
-    ? getSessionUsageMetrics(cbData.transcript_path, {
-      cwd,
-    }) : null;
+  const sessionUsage = (transcript && disp.showCost !== false)
+    ? transcript.getSessionUsageMetrics(cbData.transcript_path, { cwd }) : null;
 
   // Line 1: Identity & Environment (Clean English layout)
   const line1Parts = [];
@@ -92,7 +87,8 @@ function renderHUD(cbData, config, options) {
   line1Parts.push(modelSegment);
 
   if (disp.showGitBranch !== false) {
-    const gitStatus = getGitStatus(cwd);
+    const { getGitBranch, getGitStatus } = require('./git');
+    const gitStatus = disp.showGitDirty === false ? getGitBranch(cwd) : getGitStatus(cwd);
     if (gitStatus && gitStatus.branch) {
       const cleanBranch = sanitizeTerminalText(gitStatus.branch, 30);
       const dirtyMark = gitStatus.dirty ? color('*', 'yellow') : '';
@@ -134,7 +130,6 @@ function renderHUD(cbData, config, options) {
   if (tokenData && disp.showTokenBar !== false) {
     const line2Parts = [];
     const dot = color(` ${glyphs.dot} `, 'gray');
-    const { t } = getI18n(useUnicode ? config : { language: 'en' });
     const usage = cbData.context_window.current_usage;
     const hasInput = usage && Number.isFinite(usage.input_tokens) && usage.input_tokens >= 0;
     const hasOutput = usage && Number.isFinite(usage.output_tokens) && usage.output_tokens >= 0;
@@ -160,6 +155,7 @@ function renderHUD(cbData, config, options) {
     const ctxPercentStr = color(`${Math.round(clampedPct)}%`, pctColor);
     line2Parts.push(`${ctxLabel} ${color('[', 'gray')}${bar}${color(']', 'gray')} ${ctxPercentStr}`);
     } else {
+      const { t } = require('./lang').getI18n(useUnicode ? config : { language: 'en' });
       line2Parts.push(`${ctxLabel}${dot}${color(t(contextStatus === 'stale' ? 'contextPending' : 'contextReported'), 'gray')}`);
     }
     if (contextStatus !== 'stale') {
@@ -219,11 +215,11 @@ function renderHUD(cbData, config, options) {
     : (transcriptCredits === null ? resolveCreditSpend(cbData) : transcriptCredits);
 
   let toolSegment = '';
-  if (disp.showToolActivity !== false) {
+  if (needsToolActivity) {
     const tailBytes = disp.toolActivityTailBytes;
     const activity = turnActivity
-      || getRecentToolActivity(cbData.transcript_path, { cwd, tailBytes });
-    toolSegment = renderToolActivity(activity, glyphs);
+      || transcript.getRecentToolActivity(cbData.transcript_path, { cwd, tailBytes });
+    if (activity) toolSegment = require('./renderer/agents-render').renderToolActivity(activity, glyphs);
   }
 
   const line3 = renderDiffSegment(diffStats, costData, config, glyphs, creditSpend, toolSegment);

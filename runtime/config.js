@@ -148,6 +148,7 @@ const DEFAULT_CONFIG = {
     showDuration: true,
     showCurrentDir: true,
     showGitBranch: true,
+    showGitDirty: true,
     showVersion: false,
     showPermissionMode: true,
     useNerdFonts: false,

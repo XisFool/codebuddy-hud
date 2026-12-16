@@ -197,7 +197,7 @@ sequenceDiagram
 HUD 逆向扫描 transcript 尾部，聚合扫描窗口内的 API 调用与工具活动，按 `sum(hitTokens) / sum(promptTokens)` 计算近期 Cache 命中率。会话 Credits 另走前向增量扫描（§5.4）。v2.188.0 宿主源码在查找最新用量时跳过 compact 代理记录，因此 `/compact` 后可能仍返回前一次 API 调用的 usage。HUD 读取 transcript 判断新鲜度，识别为 `stale` 时隐藏输入量。本轮对 `/compact` 及下节 `/clear` 的核验依据为发布包源码，未在登录会话中回放这两个命令。扫描预算、字段优先级与判据见 [module-reference.md §10](module-reference.md#10-runtimetranscriptjs--逆向滑窗遥测与-checkpoint-状态机)。
 
 ### 5.2 Git 分支与状态非阻塞探测 (`git.js`)
-目标是让每一帧都不为 Git 付出子进程代价：优先直读 `.git/HEAD` 零派生，仅在需要脏状态时免 shell 直连 `git status`（短超时），并以分级正/负缓存防止失败或非仓库目录反复派生；`child_process` 懒加载。精确超时、TTL 与 `CODEBUDDY_HUD_NO_GIT_CACHE` 语义见 [module-reference.md §12](module-reference.md#12-runtimegitjs--git-分支与状态探测器)。
+关闭 `display.showGitBranch` 可跳过 Git 检测。仅关闭 `display.showGitDirty` 时只读取 HEAD，不访问 Git 状态缓存或启动 Git 子进程。默认完整模式在缓存未命中时免 shell 运行 `git status`，使用正负缓存减少重复查询。超时和缓存规则见 [module-reference.md §12](module-reference.md#12-runtimegitjs--git-分支与状态探测器)。
 
 ### 5.3 会话基线捕获与 `/clear` 判定 (`session-stats.js`)
 `/clear` 创建并切换到新会话，宿主按会话 ID 选择 transcript，但宿主累计的行数、耗时与 token 可能出现负增量或残留历史，因此 HUD 在状态目录记录会话基线，并在检测到「上下文断崖 / 回到初值 / 累计量倒退 / transcript 或 session 切换 / 显式清除信号」等重置迹象时重建基线，使 Δ 与 ⏱ 严格反映当前会话增量。identity 未命中即视为新会话，直接以当前 payload 累计为新基线，不依赖任何跨 identity 共享状态（旧 handoff 机制已退役）。判定条件、阈值与状态 schema 见 [module-reference.md §11](module-reference.md#11-runtimesession-statsjs--会话基线与-clear-重置状态机) 与 [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理)。
@@ -244,7 +244,8 @@ HUD 逆向扫描 transcript 尾部，聚合扫描窗口内的 API 调用与工�
 
 ## 8. 跨平台与零依赖设计保障
 
-1. **Windows `.cmd` Shim 绝对路径烘焙**：
+1. **Windows 启动方式选择**
+   - `--setup` 在兼容的本地路径上通过宿主同款 Shell 验证 Node 直启。探测失败则注册 `.cmd`，保留原来的编码处理。两种方式都生成 `.cmd`，只有安装和升级执行检测。详见 [模块参考 §17](module-reference.md#17-runtimestatusline-installerjs--状态栏注册与-windows-shim-烘焙器)。
    - `statusline-installer.js` 在 `--setup` 时将当前环境的 `process.execPath` 绝对路径固化写入 `.cmd`。
    - 自动将路径中的 `%` 批量转义为 `%%`，免疫 `cmd.exe` 变量误展开。
    - 当路径包含非 ASCII 字符时，通过 `resolveShortPath()` 解析 Windows 8.3 短路径并强制注入 `@chcp 65001 >nul`，彻底规避批处理对非 ASCII 路径解析崩溃。

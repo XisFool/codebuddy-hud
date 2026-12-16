@@ -68,7 +68,7 @@ async function main() {
   console.log('=== codebuddy-hud Isolated Installation Verification ===\n');
 
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-verify-install-'));
-  const installDir = path.join(tmpHome, 'codebuddy-hud-runtime');
+  const installDir = path.join(tmpHome, isWin ? '中文 HUD' : 'codebuddy-hud-runtime');
   const runtimeDir = path.join(installDir, 'runtime');
   const skillsDir = path.join(installDir, 'skills');
   const HUD_BIN = path.join(runtimeDir, 'bin', 'codebuddy-hud.js');
@@ -77,10 +77,10 @@ async function main() {
   const isolatedEnv = {
     ...process.env,
     CODEBUDDY_HOME: tmpHome,
+    CODEBUDDY_SETTINGS_PATH: settingsPath,
     CODEBUDDY_HUD_FORCE_ASCII: '1',
     CODEBUDDY_HUD_NO_UPDATE_CHECK: '1',
   };
-  delete isolatedEnv.CODEBUDDY_SETTINGS_PATH;
 
   let passed = 0;
   let failed = 0;
@@ -102,6 +102,7 @@ async function main() {
       filter: (source) => source !== path.join(SOURCE_RUNTIME, 'bin', 'codebuddy-hud.cmd'),
     });
     fs.cpSync(SOURCE_SKILLS, skillsDir, { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '../package.json'), path.join(installDir, 'package.json'));
     // 0. Seed JSONC settings to verify exact preservation through the real CLI.
     const originalSettings = '\ufeff{\r\n  // User comment\r\n  "userCustomSetting": "preserved",\r\n'
       + '  "statusLine": {"type":"command","command":"original-statusline","padding":7,"extra":true},\r\n}\r\n';
@@ -134,6 +135,12 @@ async function main() {
       const shimContent = shimCreated ? fs.readFileSync(cmdShim, 'utf8') : '';
       const shimValid = shimCreated && shimContent.includes('codebuddy-hud.js');
       record('win-cmd-shim-created', shimValid, 'shim file not created or does not reference codebuddy-hud.js');
+      const direct = setupRes.stdout.includes('Windows statusLine: direct Node.js');
+      const target = direct ? HUD_BIN : cmdShim;
+      record('win-launch-selection', settingsValid && settings.statusLine.command.includes(target)
+        && (direct ? settings.statusLine.command.startsWith(process.execPath + ' ')
+          : setupRes.stdout.includes('Windows statusLine: .cmd shim')), 'setup reported an inconsistent launch command');
+      console.log('  Windows launch: ' + (direct ? 'direct Node.js' : '.cmd shim'));
     } else {
       let isExecutable = false;
       try {
@@ -171,11 +178,14 @@ async function main() {
       const execRes = await runShellCommand(settings.statusLine.command, samplePayload, isolatedEnv);
       const cleanOut = execRes.stdout.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim();
       const lines = cleanOut ? cleanOut.split('\n') : [];
-      const execOk = execRes.code === 0 && lines.length > 0 && lines.length <= 4 && !/\n\s*at \S+ \(/.test(execRes.stderr);
+      const execOk = execRes.code === 0 && cleanOut.includes('Deepseek-V4.1-Flash') && lines.length <= 3 && !execRes.stderr;
       record('configured-command-direct-execution', execOk, `code ${execRes.code}, ${lines.length} lines, stderr: ${execRes.stderr.slice(0, 100)}`);
 
-      // On POSIX, also verify direct execution of the hudBin script
-      if (!isWin) {
+      if (isWin) {
+        const shimRes = await runShellCommand('"' + cmdShim + '"', samplePayload, isolatedEnv);
+        record('win-shim-still-usable', shimRes.code === 0 && shimRes.stdout.includes('Deepseek-V4.1-Flash')
+          && !shimRes.stderr, 'standalone shim failed on a non-ASCII path with spaces');
+      } else {
         const directRes = await runProcess(HUD_BIN, [], { env: isolatedEnv }, samplePayload);
         const directClean = directRes.stdout.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim();
         const directOk = directRes.code === 0 && directClean.split('\n').length <= 4 && !/\n\s*at \S+ \(/.test(directRes.stderr);

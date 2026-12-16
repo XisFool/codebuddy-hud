@@ -28,7 +28,8 @@ description: 当用户想要配置、美化或自定义 codebuddy-hud 状态栏�
      - `showCost`（Credits 实际消费，默认 true）
      - `showDuration`（会话耗时，默认 true）
      - `showToolActivity`（最近工具调用活动，默认 true）
-     - `showGitBranch`（Git 分支名与修改标记，默认 true）
+     - `showGitBranch`（显示 Git 分支，默认 true，关闭时跳过全部 Git 检测）
+     - `showGitDirty`（检查未提交改动并显示 `*`，默认 true。设为 false 时只读 HEAD，不运行 `git status`，保留分支名和增删行数）
      - `showCurrentDir`（当前工作区目录名，默认 true）
      - `showVersion`（Line 1 客户端版本号，默认 false）
      - `showPermissionMode`（权限模式指示器，默认 true）
@@ -65,6 +66,7 @@ description: 当用户想要配置、美化或自定义 codebuddy-hud 状态栏�
        "showDuration": true,
        "showToolActivity": true,
        "showGitBranch": true,
+       "showGitDirty": true,
        "showCurrentDir": true,
        "showVersion": false,
        "showPermissionMode": true,

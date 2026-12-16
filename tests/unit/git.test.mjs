@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const fs = require('node:fs');
 const path = require('node:path');
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const { getGitStatus, parseGitStatusOutput, findGitInfo, readDirectBranch } = require('../../runtime/git.js');
+const { getGitBranch, getGitStatus, parseGitStatusOutput, findGitInfo, readDirectBranch } = require('../../runtime/git.js');
 
 describe('parseGitStatusOutput', () => {
   test('clean repo: branch only, not dirty', () => {
@@ -63,6 +63,28 @@ describe('parseGitStatusOutput', () => {
     assert.deepEqual(parseGitStatusOutput(undefined), { branch: '', dirty: false });
     assert.deepEqual(parseGitStatusOutput(''), { branch: '', dirty: false });
   });
+});
+
+test('branch-only reads HEAD afresh through a relative submodule gitdir, ignoring missing HEAD', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cbhud-branch-'));
+  try {
+    const module = path.join(tmp, 'submodule');
+    const gitDir = path.join(tmp, '.git', 'modules', 'submodule');
+    fs.mkdirSync(module);
+    fs.mkdirSync(gitDir, { recursive: true });
+    fs.writeFileSync(path.join(module, '.git'), 'gitdir: ../.git/modules/submodule\n');
+    const head = path.join(gitDir, 'HEAD');
+    assert.equal(getGitBranch(module), null);
+    fs.writeFileSync(head, 'ref: refs/heads/feature/lite\n');
+    assert.deepEqual(getGitBranch(module), { branch: 'feature/lite', dirty: null });
+    fs.writeFileSync(head, 'abcdef1234567890abcdef1234567890abcdef12\n');
+    assert.deepEqual(getGitBranch(module), { branch: 'abcdef1', dirty: null });
+    fs.writeFileSync(head, '');
+    assert.equal(getGitBranch(module), null);
+    assert.equal(getGitBranch(''), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 describe('getGitStatus', () => {
@@ -123,6 +145,7 @@ describe('getGitStatus', () => {
 
       const branch = readDirectBranch(info.gitDir);
       assert.equal(branch, 'feature-wt');
+      assert.deepEqual(getGitBranch(fakeWorkTree), { branch: 'feature-wt', dirty: null });
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

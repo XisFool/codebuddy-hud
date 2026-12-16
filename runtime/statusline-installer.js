@@ -67,6 +67,32 @@ function buildStatusLineCommand(platform, hudBin, nodeExe) {
   return `"${escapeShellArg(nodeExe)}" "${escapeShellArg(hudBin)}"`;
 }
 
+// Only the JS argument may need quoting. A quoted executable plus a quoted
+// argument is unreliable through the host's cmd.exe /d /s /c wrapper.
+function probeWindowsDirectCommand(hudBin, nodeExe, run = require('child_process').spawnSync) {
+  if (!/^[A-Za-z]:[\\/][A-Za-z0-9_./\\-]+\.exe$/i.test(nodeExe)
+      || !/^[A-Za-z]:[\\/][\p{L}\p{N} _./\\-]+\.js$/iu.test(hudBin)) return null;
+
+  const options = { encoding: 'utf8', timeout: 1500, windowsHide: true, maxBuffer: 4096 };
+  try {
+    // The shim sets code page 65001 on non-ASCII paths. Do not drop that
+    // protection based on a cached or forced rendering preference.
+    if (/[^\x00-\x7f]/.test(hudBin)) {
+      const chcp = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'chcp.com');
+      const page = run(chcp, [], { ...options, timeout: 300 });
+      if (page.error || page.status !== 0 || page.stderr || !/\b65001\s*$/.test(page.stdout)) return null;
+    }
+    const command = nodeExe + ' ' + (/^[A-Za-z0-9_:/\\.-]+$/.test(hudBin) ? hudBin : '"' + hudBin + '"');
+    const result = run(command + ' --version', [], { ...options, shell: true });
+    const version = require('./update-checker').getLocalVersion() || '0.0.0';
+    if (!result.error && result.status === 0 && !result.stderr
+        && result.stdout.trim() === 'codebuddy-hud v' + version) return command;
+  } catch {
+    // A slow or incompatible shell must not prevent installation.
+  }
+  return null;
+}
+
 // The shim bakes the absolute node path captured at setup time instead of a
 // bare `node`: the host may invoke the statusLine with a PATH that differs
 // from the user's shell (nvm/fnm/volta installs, GUI-spawned processes), where
@@ -215,7 +241,7 @@ function setup(options) {
   }
 
   // Build command string
-  let command;
+  let command = buildStatusLineCommand(platform, hudBin, nodeExe);
   if (platform === 'win32') {
     const cmdShim = hudBin.replace(/\.js$/, '.cmd');
     const shimContent = buildCmdShimContent(nodeExe, hudBin);
@@ -226,6 +252,9 @@ function setup(options) {
       console.error(`Error: could not create .cmd shim: ${sanitizeTerminalText(err && err.message, 160)}`);
       throw err;
     }
+    const direct = process.platform === 'win32' && probeWindowsDirectCommand(hudBin, nodeExe);
+    if (direct) command = direct;
+    console.log('Windows statusLine: ' + (direct ? 'direct Node.js' : '.cmd shim'));
   } else {
     // The command runs `node <file>`, so the executable bit is not required;
     // chmod only makes the shebang'd script directly runnable by hand.
@@ -235,7 +264,6 @@ function setup(options) {
       // read-only filesystem or missing file — setup must not fail on this
     }
   }
-  command = buildStatusLineCommand(platform, hudBin, nodeExe);
 
   let statusLine = isSettingsObject(settings.statusLine)
     ? getSettingsProperty(rawSettings, 'statusLine') : '{}';
@@ -259,4 +287,4 @@ function setup(options) {
   console.log('\ncodebuddy-hud setup complete.');
 }
 
-module.exports = { setup, deploySkill, removeManagedSkill, buildStatusLineCommand, buildCmdShimContent, parseSettingsJson, isSettingsObject };
+module.exports = { setup, deploySkill, removeManagedSkill, buildStatusLineCommand, probeWindowsDirectCommand, buildCmdShimContent, parseSettingsJson, isSettingsObject };

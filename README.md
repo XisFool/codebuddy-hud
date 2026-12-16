@@ -76,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/XisFool/codebuddy-hud/master/script
 
 1. 查询最新 Release 的 `tag_name` 并将 runtime 固定到该 release（下载失败最多重试 3 次，按 1s、2s 退避；`bootstrap.js` 自身仍取自 master）。
 2. 部署 runtime 至 `~/.codebuddy/codebuddy-hud-runtime/`（核心代码在 `runtime/` 子目录）。
-3. 备份并写入 `~/.codebuddy/settings.json` 的 `statusLine.command`；Windows 另生成烘焙 Node 绝对路径的 `.cmd` shim，不依赖系统 PATH。
+3. 备份并写入 `~/.codebuddy/settings.json` 的 `statusLine.command`。Windows 安装时自动测试能否用 Node 绝对路径直启，检测失败则使用 `.cmd`。两种方式都不依赖系统 PATH。
 4. 注册 PATH：Windows 追加到用户级注册表 PATH；macOS / Linux 在 PATH 含 `~/.local/bin` 时创建软链接。`CODEBUDDY_HUD_NO_PATH=1` 可跳过。
 5. 挂载 `hud-config` 技能至 `~/.codebuddy/skills/hud-config/`（Windows 优先 Junction，POSIX 优先软链接，失败降级为复制），之后可在会话内用自然语言换肤与定制。
 
@@ -223,6 +223,7 @@ HUD 配置使用严格 JSON（不含注释或尾逗号）；单个文件超过 2
     "showDuration": true,
     "showToolActivity": true,
     "showGitBranch": true,
+    "showGitDirty": true,
     "showCurrentDir": true,
     "showVersion": false,
     "showPermissionMode": true,
@@ -239,6 +240,8 @@ HUD 配置使用严格 JSON（不含注释或尾逗号）；单个文件超过 2
 - `defaultEffortLevel` 默认为 `null`。缺少档位信息时，HUD 显示 `--`，不按模型名猜测。可显式指定 `low`、`medium`、`high`、`xhigh`、`max` 或 `ultracode` 作为显示兜底，不影响模型请求。旧配置中显式写入的 `"medium"` 仍生效，删除该项或改成 `null` 即可取消。
 - `thresholds`：上下文进度条的警告 / 危险阈值；`cacheHitThresholds`：缓存命中率配色分级阈值。
 - `display.*`：各片段开关与显示参数。`maxLines` 超过宿主硬截断的 3 行不会多显示，建议保持默认；`toolActivityTailBytes` 是工具活动的尾读字节数（低于 `64` 重置为 `16384`，上限 `262144`）；`unicode` 取值 `auto` / `true` / `false`。
+
+**只显示 Git 分支**。在 `display` 中设置 `"showGitDirty": false`，HUD 将只读 Git HEAD，跳过 `git status` 和 Git 状态缓存。分支名保留，未提交改动的 `*` 随之隐藏，第三行的增删行数不受影响。默认值为 `true`。如果 `showGitBranch` 为 `false`，HUD 会跳过整个 Git 检测。
 
 ### 环境变量
 
@@ -281,7 +284,7 @@ HUD 配置使用严格 JSON（不含注释或尾逗号）；单个文件超过 2
 
 ## 跨平台说明
 
-- **Windows**：`.cmd` shim 烘焙 Node 绝对路径，检测到非 ASCII 路径时自动注入 `@chcp 65001`；建议避免把仓库或运行时放在含空格或引号的路径中。
+- **Windows** 安装或升级时会显示 `direct Node.js` 或 `.cmd shim`。如 Node 路径含空格、路径包含不支持的字符或启动验证失败，安装器会选用 `.cmd`。直启成功后也保留 `.cmd` 供手动调用。更换 Node 路径或终端编码后，重新运行 `--setup` 可重新检测。
 - **ASCII 降级**：终端不支持 Unicode 时自动切换为纯 ASCII 符号，功能不受影响。
 - **macOS / Linux**：直接以 `node` 调用入口，无需 shim。
 
@@ -321,9 +324,12 @@ node runtime/bin/codebuddy-hud.js --setup   # 注册到本机 CodeBuddy
 npm link                                    # 可选：全局 codebuddy-hud 命令
 
 npm test && npm run verify && npm run verify:install   # 全量验证
+npm run benchmark                            # 可选，隔离测速，需 Git 支持 init -b
 ```
 
 CI 会在 push 到 master/main、PR 与每日定时任务时运行 3 OS × Node 18/20/22 矩阵：`npm test`（单元测试）、`npm run verify`（E2E：payload 渲染、CLI 形态与边界场景）、`npm run verify:install`（隔离宿主下的真实安装 / 卸载，CI 直接调用 `node scripts/verify-install.js`）。
+
+基准测试使用临时仓库、合成会话和独立运行时。每个场景预热 3 次，再交替采样 30 次，记录新进程启动至退出的 P50、P95、最大毫秒数和失败数。Windows 启动对照包含宿主使用的 Shell，其他场景直接运行 Node。结果不含宿主约 300 ms 的防抖时间。
 
 参考文档：
 

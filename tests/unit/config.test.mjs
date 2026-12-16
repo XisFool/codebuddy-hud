@@ -102,6 +102,7 @@ describe('loadConfig', () => {
     assert.equal(config.theme.primary, 'cyan');
     assert.equal(config.theme.name, 'ocean');
     assert.equal(config.display.showTokenBar, true);
+    assert.equal(config.display.showGitDirty, true);
     assert.equal(config.thresholds.warning, 0.7);
     assert.equal(config.language, 'en');
     assert.equal(config.defaultEffortLevel, null);

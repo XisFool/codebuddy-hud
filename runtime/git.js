@@ -108,6 +108,13 @@ function readDirectBranch(gitDir) {
   }
 }
 
+// Branch-only display never inspects the index, cached dirty state or Git CLI.
+function getGitBranch(cwd) {
+  const info = findGitInfo(cwd);
+  const branch = info && readDirectBranch(info.gitDir);
+  return branch ? { branch, dirty: null } : null;
+}
+
 function getFileMtime(filePath) {
   try {
     return fs.statSync(filePath).mtimeMs;
@@ -304,6 +311,7 @@ function getGitStatus(cwd, timeoutMs = 200) {
 }
 
 module.exports = {
+  getGitBranch,
   getGitStatus,
   parseGitStatusOutput,
   findGitInfo,

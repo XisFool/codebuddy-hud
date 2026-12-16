@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
-const { buildStatusLineCommand, buildCmdShimContent, setup, deploySkill, parseSettingsJson } = require('../../runtime/statusline-installer.js');
+const { buildStatusLineCommand, probeWindowsDirectCommand, buildCmdShimContent, setup, deploySkill, parseSettingsJson } = require('../../runtime/statusline-installer.js');
 const { editSettingsProperty } = require('../../runtime/settings-file.js');
 const { uninstall } = require('../../runtime/uninstall.js');
 const { getSessionStatsStateDir, getUpdateStatusPath } = require('../../runtime/paths.js');
@@ -234,6 +234,57 @@ test('failed link removal never falls back to deleting or copying over the targe
       fs.unlinkSync = unlinkSync;
       fs.cpSync = cpSync;
     }
+  });
+});
+
+describe('Windows direct launch probe', () => {
+  const node = 'D:\\NodeJs\\node.exe';
+  const hud = 'C:\\Users\\中文 用户\\codebuddy-hud.js';
+  const version = 'codebuddy-hud v' + require('../../package.json').version;
+  const ok = { status: 0, stdout: version + '\r\n', stderr: '' };
+
+  test('checks UTF-8 and verifies the exact host command with a bounded version probe', () => {
+    const calls = [];
+    const direct = probeWindowsDirectCommand(hud, node, (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      return calls.length === 1 ? { ...ok, stdout: 'Active code page: 65001\r\n' } : ok;
+    });
+    assert.equal(direct, node + ' "' + hud + '"');
+    assert.equal(calls.length, 2);
+    assert.match(calls[0].cmd, /\\System32\\chcp\.com$/i);
+    assert.ok(!calls[0].opts.shell);
+    assert.equal(calls[1].cmd, direct + ' --version');
+    assert.deepEqual(calls[1].args, []);
+    assert.equal(calls[1].opts.shell, true);
+    assert.equal(calls[1].opts.timeout, 1500);
+  });
+
+  test('safe ASCII paths skip the code page check and avoid unnecessary quotes', () => {
+    const script = 'D:\\runtime\\codebuddy-hud.js';
+    const direct = probeWindowsDirectCommand(script, node, cmd => cmd.endsWith(' --version') ? ok : null);
+    assert.equal(direct, node + ' ' + script);
+  });
+
+  test('does not launch a shell for unsupported paths or unverified code pages', () => {
+    const calls = [];
+    const run = cmd => { calls.push(cmd); return ok; };
+    for (const unsafe of ['\\\\server\\share\\hud.js', 'x.js', 'D:\\a&b.js', 'D:\\%TMP%\\x.js',
+      'D:\\a!b.js', 'D:\\x^y.js', 'D:\\a"b.js', 'D:\\(folder)\\x.js']) {
+      assert.equal(probeWindowsDirectCommand(unsafe, node, run), null);
+    }
+    assert.equal(probeWindowsDirectCommand(hud, 'C:\\Program Files\\node.exe', run), null);
+    assert.deepEqual(calls, []);
+    for (const stdout of ['', '936', 'unknown 165001']) {
+      assert.equal(probeWindowsDirectCommand(hud, node, () => ({ ...ok, stdout })), null);
+    }
+  });
+
+  test('unavailable, noisy, wrong-version or timed-out launches fall back', () => {
+    for (const result of [{ ...ok, status: 1 }, { ...ok, stderr: 'warning' }, { ...ok, stdout: '' },
+      { ...ok, stdout: version + '-wrong' }, { ...ok, error: new Error('ETIMEDOUT') }]) {
+      assert.equal(probeWindowsDirectCommand('D:\\hud.js', node, () => result), null);
+    }
+    assert.equal(probeWindowsDirectCommand('D:\\hud.js', node, () => { throw Error('failed'); }), null);
   });
 });
 

@@ -36,6 +36,20 @@ const { runDoctor, printDoctorReport } = require('../../runtime/doctor.js');
 const { buildStatusLineCommand } = require('../../runtime/statusline-installer.js');
 
 describe('doctor diagnosis tool', () => {
+  test('diagnoses branch-only and disabled displays without checking the Git CLI', () => {
+    withIsolatedSettings(({ tmpDir }) => {
+      const config = path.join(tmpDir, 'codebuddy-hud.config.json');
+      fs.mkdirSync(path.join(tmpDir, '.git'));
+      fs.writeFileSync(path.join(tmpDir, '.git', 'HEAD'), 'ref: refs/heads/topic\n');
+      const check = () => runDoctor({ cwd: tmpDir }).checks.find(c => c.category === 'git');
+      fs.writeFileSync(config, '{"display":{"showGitDirty":false}}');
+      assert.equal(check().detail, 'HEAD only | topic');
+      fs.writeFileSync(config, '{"display":{"showGitBranch":false}}');
+      assert.equal(check().detail, 'Git display disabled');
+      assert.ok(!fs.existsSync(path.join(tmpDir, 'codebuddy-hud-git-cache.json')));
+    });
+  });
+
   test('runDoctor returns structured check report without throwing', () => {
     const report = runDoctor({ cwd: process.cwd() });
     assert.equal(typeof report, 'object');

@@ -55,6 +55,8 @@
 
 分发顺序：`--version`/`-v` → `--help`/`-h` → 其余子命令，查询不读取 stdin、不会执行安装或卸载。`--theme --help` / `--footer --help`（或 `-h`）只列出对应预设（TTY 下也不交互）；与 `--setup` 同用时显示全局帮助。
 
+普通渲染收到有效 payload 后才加载配置与渲染器。`--version`、全局 `--help` 和无效输入不会加载渲染器。Git、transcript、工具格式化和语言模块按当前帧的实际需要加载，会话基线仍照常维护。
+
 ### 内部常数配置
 ```javascript
 const TIMEOUT_MS = 800;          // Stdin 安全超时，预留 700ms 给渲染与 stdout 刷新
@@ -404,10 +406,11 @@ export const SESSION_STATS_VERSION: number;
 
 ## 12. `runtime/git.js` — Git 分支与状态探测器
 
-**职责：** 单次 `git status --porcelain -b` 快速获取分支名与脏文件标记（`*`）。
+默认 `display.showGitBranch` 和 `display.showGitDirty` 均为 `true`。关闭前者会跳过 Git 检测。只关闭后者时，渲染器和 `--doctor` 调用 `getGitBranch()`，沿父目录查找 `.git` 并解析 HEAD，不读写 Git 状态缓存、不启动 Git。没有可读分支时隐藏该段。
 
 ### 接口定义
 ```typescript
+export function getGitBranch(cwd?: string): { branch: string; dirty: null } | null;
 export function getGitStatus(
   cwd?: string,
   timeoutMs?: number // 默认 200ms 超时保底
@@ -595,6 +598,7 @@ export function deploySkill(options?: {
 }, hudBin?: string, platform?: string): void;
 
 export function buildStatusLineCommand(platform: string, hudBin: string, nodeExe: string): string;
+export function probeWindowsDirectCommand(hudBin: string, nodeExe: string, run?: typeof import("child_process").spawnSync): string | null;
 export function removeManagedSkill(targetDir: string, sourceDir: string): void;
 export function buildCmdShimContent(nodeExe: string, hudBin?: string): string;
 export function parseSettingsJson(content: string): object;
@@ -603,7 +607,8 @@ export function isSettingsObject(val: unknown): val is Record<string, unknown>;
 
 ### 关键机制
 - **技能自动挂载**：`setup()` 时通过 `deploySkill()` 将 `skills/hud-config/` 挂载至 `~/.codebuddy/skills/hud-config/`（Windows 优先 Junction，POSIX 优先目录软链接，失败时降级递归复制）。仅替换/卸载指向本次源目录的链接或含 `.codebuddy-hud-managed` 标记（内容为 `codebuddy-hud\n`）的复制目录；未知目录与链接警告并保留，旧版无标记副本也按未知目录处理。标记仅写入复制目录，不写入链接目标；源目录本身禁止删除。
-- **Windows Shim**：烘焙 `process.execPath`、`%`→`%%`、非 ASCII 路径的 8.3 短路径与 `@chcp 65001 >nul`、宿主引号兼容规则见 [architecture §8.1](architecture_zh.md#8-跨平台与零依赖设计保障)。
+- **Windows 直启**。`setup()` 保留 `buildStatusLineCommand()` 生成的 `.cmd` 作为回退。只尝试本地盘符绝对路径，Node 路径须为无需引号的安全 ASCII，JS 路径允许空格和中文。非 ASCII 路径须先通过 `chcp.com` 验证代码页 65001（300 ms）。用 `shell: true` 运行候选命令加 `--version`（1500 ms），仅当退出码为 0、stderr 为空且版本输出与本地匹配时使用直启。只在安装或升级时探测，刷新时不重试。
+- **Windows Shim**。安装器始终生成 `.cmd`，详见 [architecture §8.1](architecture_zh.md#8-跨平台与零依赖设计保障)。
 - **settings.statusLine 形状**：局部更新 `type: 'command'` 与 `command`，保留已有 padding 和额外字段；padding 缺失时才补 0。Windows `.cmd` shim 以 `"%~dp0codebuddy-hud.js"` 转发同目录入口，`doctor` 按该转发约定校验健康度。
 - **无损配置恢复保障**：首次安装前将原始 `settings.json` 备份为 `settings.json.bak.codebuddy-hud`（同一安装周期只备份一次），通过 `settings-file.js` 局部编辑后原子写回，不重新序列化整份 JSONC。`--setup` 会在创建备份与 shim 前先行校验 `theme` 与 `footer` 参数；`--setup --theme` 遇到换肤失败时中止，不继续写入 statusLine。传入 `footer` 时先验证 `tui` 为 JSON 对象并局部应用 `editTuiStatusLineProperty()`；省略或无预存 `tui` 的 `full` 模式保持原写入字节不变。
 
@@ -625,7 +630,7 @@ export function printDoctorReport(report: DoctorReport, isJson?: boolean, option
 3. `codebuddy / hostRefreshProtocol` 固定返回 `ok` 并显示预期的事件驱动刷新说明。该项不会探测已安装宿主的版本、计时或刷新顺序。
 4. `terminal`: Windows 代码页（`chcp 65001`）、Unicode 支持与明暗色调。
 5. `terminal / windowsPathNormalization`: Windows 路径大小写规范化检查。
-6. `git`: Git PATH 可达性、当前仓库分支与探测延迟。
+6. `git` 在完整模式下检查 Git PATH、分支与延迟，轻量模式只检查 HEAD，隐藏模式仅报告关闭状态。
 7. `transcript` 检查遥测状态路径是否存在，缺失时尝试创建，并回显错误日志路径。已有路径不会试写，也不会打开当前会话的 transcript 或核对 Cache、Credits。
 8. `codebuddy / retainedBackups`: 扫描 settings 同目录下的 `.bak.codebuddy-hud.retained-*` 原文副本并列出（最多 5 个，严格过滤普通文件排除同名前缀目录），提示手动清理；只读不删，无残留时为 `ok`。
 

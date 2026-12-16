@@ -7,6 +7,7 @@
     "codebuddy-hud": "runtime/bin/codebuddy-hud.js"
   },
   "scripts": {
+    "benchmark": "node scripts/benchmark.js",
     "test": "node scripts/run-tests.js",
     "verify": "node scripts/verify-display.js",
     "verify:install": "node scripts/verify-install.js"

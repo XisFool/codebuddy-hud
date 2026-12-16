@@ -6,7 +6,7 @@ const { execSync } = require('child_process');
 const { getCodeBuddyHome, getSettingsPath, getErrorLogPath, getTranscriptUsageStateDir, normalizePlatformPath } = require('./paths');
 const { supportsUnicode } = require('./encoding');
 const { detectThemeMode, loadConfig } = require('./config');
-const { getGitStatus } = require('./git');
+const { getGitBranch, getGitStatus } = require('./git');
 const { getI18n } = require('./lang');
 const { sanitizeTerminalText } = require('./sanitize');
 const { parseSettingsJson, isSettingsObject } = require('./settings-file');
@@ -42,8 +42,8 @@ function checkNodeEnvironment(i18n) {
   };
 }
 
-// The statusLine command has two known install shapes: POSIX `"<node>" "<hud.js>"`
-// and win32 a .cmd shim that forwards to a sibling `codebuddy-hud.js`
+// The statusLine command runs Node + the JS entry directly on either platform,
+// or a Windows .cmd shim that forwards to a sibling `codebuddy-hud.js`
 // (see statusline-installer). Checking only the first token let a missing HUD
 // entrypoint (or a shim whose forwarded script is gone) pass as healthy.
 // POSIX installs are written through escapeShellArg (\ " ` $ escaped), so a
@@ -238,7 +238,18 @@ function checkEncodingEnvironment(i18n, config) {
   return checks;
 }
 
-function checkGitEnvironment(i18n, cwd) {
+function checkGitEnvironment(i18n, cwd, display) {
+  if (display.showGitBranch === false || display.showGitDirty === false) {
+    const hidden = display.showGitBranch === false;
+    const head = !hidden && getGitBranch(cwd);
+    return [{
+      category: 'git',
+      name: i18n.t('gitEnvironment'),
+      status: 'ok',
+      detail: hidden ? 'Git display disabled' : 'HEAD only | ' + (head ? sanitizeTerminalText(head.branch, 80) : 'No readable HEAD'),
+      message: null,
+    }];
+  }
   let gitVersion = null;
   try {
     const out = execSync('git --version', {
@@ -369,7 +380,7 @@ function runDoctor(options) {
     ...checkHostRefreshProtocol(i18n),
     ...checkEncodingEnvironment(i18n, config),
     ...checkPathNormalization(i18n, cwd),
-    ...checkGitEnvironment(i18n, cwd),
+    ...checkGitEnvironment(i18n, cwd, config.display || {}),
     ...checkTranscriptAccess(i18n),
   ];
 
