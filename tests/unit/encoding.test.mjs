@@ -163,6 +163,7 @@ describe('selectGlyphs', () => {
 
   test('returns plain ascii glyphs when unicodeSupported=false', () => {
     const glyphs = selectGlyphs(false, false);
+    assert.deepEqual(selectGlyphs(true, false), glyphs);
     assert.equal(glyphs.vbar, '|');
     assert.equal(glyphs.bar, '#');
     assert.equal(glyphs.empty, '-');

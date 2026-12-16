@@ -350,7 +350,7 @@ export function getTurnMetricsAndActivity(
 - v2.188.0 对照样例：原始 prompt 为 100、`cache_read_input_tokens=0`、`prompt_cache_hit_tokens=80`、`prompt_cache_miss_tokens=20` 时，宿主 statusLine 给出读取 80、创建 0、剩余输入 20。若只提供 `prompt_tokens=100` 和 `cache_read_input_tokens=80`，宿主仍识别 80 个缓存命中 token，HUD 则计为 0/100。
 - 会话 Credits 另用前向 checkpoint 扫描（状态 schema 见 §15），分块循环预算 100ms，从 `offset` 续读，未写完的尾行不提交。`complete: false` 表示预算耗尽、短读或尾行未完成：累计值与调用数为 `null`，checkpoint 仍可续扫；渲染层隐藏 Credits，禁止 payload 兜底。
 - `complete: true` 表示已扫至文件末尾。HUD 逐条累加 `providerData.rawUsage.credit`。v2.188.0 宿主历史汇总还读取 `credit-usage` 的 `providerData.credit`，并按请求及消息或阶段标识去重。用合成 JSONL 对照两种算法：模型消费 1 加生成工具阶段消费 2，宿主汇总为 3、HUD 为 1；同一请求和消息的消费 1 出现两次，宿主为 1、HUD 为 2。
-- `contextStatus`：`/compact` 产生压缩摘要而宿主尚未返回新 usage 时为 `stale`；判据见下。
+- `contextStatus` 在压缩后尚无新用量时为 `stale`。当前消息链上匹配 payload 的普通调用记录（含 `model-usage`）可将其恢复为 `fresh`。
 
 ### 核心状态机与双向遥测匹配机制（内部辅助实现，未在 module.exports 导出）
 - `createContextTracker(contextWindow)`（内部辅助函数，未在 module.exports 导出）：沿消息 `parentId` 逆向回溯历史链。检测到非失败/取消的已完成 compact 压缩摘要（`type === 'message'`、`role` 为 `'user' | 'assistant'`、`isCompacted === true`、`isSummary === true || isCompactInternal === true`，且 `agent === 'compact'` 或非空 `compactType`）即置 `stale`；检测到普通活跃 API usage 时，通过 `resolveReportedInputs(usage)` 进行双向遥测比对（`matchesInput = reportedInput === input || rawReportedInput === input`），并且只有同时满足 `!sawUsage`、输入/输出均为有限非负数、`reportedOutput === output` 时才置 `fresh`；一旦本链已发现更早的普通 usage，则不再用旧 payload 反证。
@@ -389,7 +389,7 @@ export const SESSION_STATS_VERSION: number;
 
 状态落盘于 `~/.codebuddy/codebuddy-hud-session-state/<hash>.json`（schema 见 §15），设计动机见 [architecture §5.3](architecture_zh.md#53-会话基线捕获与-clear-判定-session-statsjs)。
 
-**重置判定（任一命中即重建基线）**：
+**重置判定**考虑以下信号。累计输入增长时跳过前两项，避免将 `/compact` 引起的占用下降误判为 `/clear`。
 - **Cliff Drop**：当前上下文占用相对降幅 ≥50% 且绝对降幅 ≥3000；
 - **Return to Initial**：当前占用 ≤4096 且此前 ≥6000（相对降幅 ≥35%）；
 - 累计 `total_input_tokens` 下降；
@@ -639,7 +639,7 @@ export function printDoctorReport(report: DoctorReport, isJson?: boolean, option
 
 ### 接口定义
 ```typescript
-export function selectThemeInteractive(opts?: { initialTheme?: string; config?: ResolvedConfig }): Promise<string | null>;
+export function selectThemeInteractive(opts?: { initialTheme?: string; config?: ResolvedConfig; onInterrupt?: () => void }): Promise<string | null>;
 export function saveUserTheme(themeName: string): string;
 export function getActiveThemeName(): string;
 export function renderThemePreview(themeName: string, mode?: 'dark' | 'light'): string[];
@@ -710,7 +710,7 @@ export async function runUpdate(options?: object): Promise<{ ok: boolean, messag
 
 ### 核心导出与内部函数
 - `RUNTIME_FILES: string[]`: 远端下载清单，覆盖 runtime 所需文件、技能与 LICENSE；本地复制同样包含 LICENSE，测试检查清单完整性。
-- `install(): Promise<void>`: 核心安装入口，支持本地复制与远端下载，通过临时目录 + 原子重命名完成安装。
+- `install(): Promise<void>` 支持本地复制与远端下载。仅替换空目录或已有 HUD 安装目录，保留旧目录至配置成功，配置失败时恢复旧目录。
 - `getTargetDir(): string`: 返回运行时目标安装目录路径（受 `CODEBUDDY_HUD_DIR` 环境变量影响）。
 - `checkNodeVersion(): void`: 校验当前 Node.js 版本 ≥18；不满足时向 stderr 打印错误并 `process.exit(1)`（不抛异常，调用方无法 catch）。
 - `rawBaseForTag(tag: string): string`: 返回指定 Release tag 的 GitHub Raw 基础地址。
@@ -776,11 +776,11 @@ export function restoreTuiStatusLineOnUninstall(
 ): string;
 export function renderFooterPreview(mode: string, config?: ResolvedConfig): string[];
 export function printFooterModesList(config?: ResolvedConfig, options?: { settingsPath?: string }): void;
-export function selectFooterInteractive(opts?: { initialMode?: string; config?: ResolvedConfig; settingsPath?: string }): Promise<string | null>;
+export function selectFooterInteractive(opts?: { initialMode?: string; config?: ResolvedConfig; settingsPath?: string; onInterrupt?: () => void }): Promise<string | null>;
 ```
 
 ### 关键安全与无损契约
 - **原型链隔离**：`isFooterModeName()` 使用 `Object.hasOwn(FOOTER_MODES, name)` 拒绝 `__proto__`、`constructor`、`toString` 等原型键。
 - **JSONC 局部编辑**：`editTuiStatusLineProperty()` 借助 `settings-file.js` 局部修改 `tui.statusLine`，保留 BOM、注释、换行与 `tui` 兄弟键；若 `tui` 已存在且非 JSON 对象则直接报错中止。`segments === null`（`full`）时移除 `tui.statusLine`（空 `{}` 时一并移除 `tui`；无 `tui` 时原样返回）。
 - **卸载还原条件**：`restoreTuiStatusLineOnUninstall()` 仅在当前为 `clean` 或 `off` 时动作（`custom` 或 `full` 不动 `tui`）；若安装前备份已是同模式同样不动 `tui`；否则从备份恢复 `tui.statusLine` 或移除它（仅当 `tui` 变空且备份原本无 `tui` 时移除 `tui` 本身，保留安装后新增的兄弟键）。
-- **交互选择器**：`selectFooterInteractive()` 在 TTY Raw 模式下提供 `↑`/`↓`/`j`/`k`、`1`–`3`、`Enter`、`Esc`/`q`/`Ctrl+C`、光标恢复与信号清理、CJK 双列宽对齐，并实时预览 3 行 HUD + 第 4 行状态。
+- **交互选择器**在 TTY Raw 模式下支持方向键、`j`/`k`、数字键与回车确认，实时预览 HUD 和底栏。在 `--setup` 的主题或底栏选择中，`Esc`/`q` 跳过当前选项，`Ctrl+C` 中断整次安装。

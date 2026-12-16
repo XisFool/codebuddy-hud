@@ -228,6 +228,21 @@ describe('context freshness against the host-adjusted payload', () => {
     assert.equal(result.contextStatus, 'stale');
   });
 
+  it('keeps model-usage attached to the active branch across turns after compaction', () => {
+    const entries = [
+      compactEntry(),
+      { ...userEntry(), parentId: 'msg-compact' },
+      { ...assistantEntry(), providerData: {} },
+    ];
+    const usage = { type: 'model-usage', id: 'usage', parentId: 'msg-assistant', providerData: assistantEntry().providerData };
+    const status = (...tail) => getTurnMetricsAndActivity(
+      writeTranscript('compact-model-usage', [...entries, ...tail]), { contextWindow: hostContextWindow() }
+    ).contextStatus;
+    assert.equal(status(usage), 'fresh');
+    assert.equal(status(usage, { ...userEntry(), id: 'next', parentId: 'msg-assistant' }), 'fresh');
+    assert.equal(status({ ...usage, parentId: 'other-branch' }), 'stale');
+  });
+
   it('stays unknown when the payload matches no usage in the transcript', () => {
     const transcript = writeTranscript('unknown', [
       userEntry(),

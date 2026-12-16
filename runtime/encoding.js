@@ -147,7 +147,7 @@ function supportsUnicode() {
 }
 
 function selectGlyphs(useNerdFonts, unicodeSupported) {
-  if (useNerdFonts) {
+  if (useNerdFonts && unicodeSupported) {
     return {
       bar: '\u2588', empty: '\u2591', vbar: '\u2502', hbar: '\u2500', ellipsis: '\u2026', dot: '\u00B7',
       agentIcon: '\uDB80\uDC8B ', taskIcon: '\uF00C ', diffIcon: '\uF440 ',

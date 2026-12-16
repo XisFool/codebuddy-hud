@@ -129,6 +129,7 @@ function fetchText(url, options = {}, redirectCount = 0) {
         return reject(new Error(`HTTP ${res.statusCode} when fetching ${url}`));
       }
       const chunks = [];
+      res.on('error', reject);
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => resolve(Buffer.concat(chunks)));
     });

@@ -59,9 +59,10 @@ try {
 # 3. Auto-register PATH (skip with CODEBUDDY_HUD_NO_PATH=1)
 if ($env:CODEBUDDY_HUD_NO_PATH -ne '1') {
     $CodebuddyHome = if ($env:CODEBUDDY_HOME) { $env:CODEBUDDY_HOME } else { Join-Path $env:USERPROFILE '.codebuddy' }
-    $BinDir = Join-Path $CodebuddyHome 'codebuddy-hud-runtime\runtime\bin'
+    $HudDir = if ($env:CODEBUDDY_HUD_DIR) { $env:CODEBUDDY_HUD_DIR } else { Join-Path $CodebuddyHome 'codebuddy-hud-runtime' }
+    $BinDir = Join-Path (Resolve-Path -LiteralPath $HudDir).Path 'runtime\bin'
 
-    if (Test-Path (Join-Path $BinDir 'codebuddy-hud.cmd')) {
+    if (Test-Path -LiteralPath (Join-Path $BinDir 'codebuddy-hud.cmd')) {
         # Update current session immediately
         if (-not ($env:PATH -split ';' | Where-Object { $_ -eq $BinDir })) {
             $env:PATH = "$BinDir;$env:PATH"

@@ -52,12 +52,13 @@ node "$TMP_BOOTSTRAP"
 # 3. Auto-register PATH via symlink (skip with CODEBUDDY_HUD_NO_PATH=1)
 if [ "${CODEBUDDY_HUD_NO_PATH:-}" != "1" ]; then
   CODEBUDDY_HOME="${CODEBUDDY_HOME:-$HOME/.codebuddy}"
-  HUD_BIN="$CODEBUDDY_HOME/codebuddy-hud-runtime/runtime/bin/codebuddy-hud.js"
+  HUD_DIR="${CODEBUDDY_HUD_DIR:-$CODEBUDDY_HOME/codebuddy-hud-runtime}"
+  HUD_BIN="$(CDPATH= cd -- "$HUD_DIR" && pwd)/runtime/bin/codebuddy-hud.js"
   LOCAL_BIN="$HOME/.local/bin"
 
   if [ -f "$HUD_BIN" ]; then
     # Try ~/.local/bin symlink
-    if echo "$PATH" | tr ':' '\n' | grep -qx "$LOCAL_BIN" 2>/dev/null; then
+    if echo "$PATH" | tr ':' '\n' | grep -Fqx "$LOCAL_BIN" 2>/dev/null; then
       mkdir -p "$LOCAL_BIN"
       ln -sf "$HUD_BIN" "$LOCAL_BIN/codebuddy-hud"
       chmod +x "$HUD_BIN"

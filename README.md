@@ -246,7 +246,7 @@ HUD 配置使用严格 JSON（不含注释或尾逗号）；单个文件超过 2
 | :--- | :--- |
 | `CODEBUDDY_HOME` | 覆盖 HUD 使用的 `~/.codebuddy` 目录（安装、状态、技能、缓存） |
 | `CODEBUDDY_SETTINGS_PATH` | 指定 HUD 读写的 `settings.json`。自定义路径时请确认宿主也在使用同一文件 |
-| `CODEBUDDY_HUD_DIR` | 覆盖 runtime 安装目录（bootstrap） |
+| `CODEBUDDY_HUD_DIR` | 指定 HUD 专用安装目录。可用新目录、空目录或已有 HUD 安装目录。升级会整体替换该目录，不能使用 CodeBuddy 主目录或设置文件所在目录 |
 | `CODEBUDDY_HUD_VERSION` | 指定 bootstrap 安装的 Release tag；`--update` 自行查询最新 Release |
 | `CODEBUDDY_HUD_MIRROR` | 为安装、更新与 tag 查询添加镜像前缀 |
 | `CODEBUDDY_HUD_BOOTSTRAP_URL` | 覆盖 bootstrap.js 下载源（安装与 `--update`） |

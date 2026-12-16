@@ -68,9 +68,16 @@ describe('getLogicalSessionCostData', () => {
     assert.deepEqual(nextTurn, cost({ added: 12, removed: 3, totalMs: 25000, apiMs: 9000 }));
   });
 
-  it('uses a near-zero current context as a fallback clear signal', () => {
+  it('keeps session totals when compaction shrinks context but cumulative input grows', () => {
+    sessionCost(payload({ totalInput: 25000, currentInput: 25000 }), cost({ added: 0, totalMs: 0 }));
+    const after = sessionCost(payload({ totalInput: 28500, currentInput: 3500 }), cost({ added: 40, totalMs: 125000 }));
+    assert.equal(after.linesAdded, 40);
+    assert.equal(after.totalDurationMs, 125000);
+  });
+
+  it('uses a near-zero current context as a fallback clear signal when totals are unavailable', () => {
     sessionCost(payload({ totalInput: 100000, currentInput: 90000 }), cost());
-    const cleared = sessionCost(payload({ totalInput: 101000, currentInput: 10 }), cost());
+    const cleared = sessionCost(payload({ totalInput: null, currentInput: 10 }), cost({ added: 1750 }));
     assert.deepEqual(cleared, cost({ added: 0, removed: 0, totalMs: 0, apiMs: 0 }));
   });
 

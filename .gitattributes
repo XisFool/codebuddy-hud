@@ -1,0 +1,2 @@
+/scripts/install.sh text eol=lf
+/runtime/bin/codebuddy-hud.js text eol=lf

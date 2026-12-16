@@ -304,6 +304,41 @@ describe('bootstrap installer', () => {
     }
   });
 
+  test('bootstrap preserves unrelated files and restores the previous install on setup failure', () => {
+    const { spawnSync } = require('node:child_process');
+    const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cbhud-upgrade-'));
+    const settings = path.join(home, 'settings.json');
+    const target = path.join(home, 'installed');
+    const run = dir => spawnSync(process.execPath, [require.resolve('../../scripts/bootstrap.js')], {
+      env: { ...process.env, CODEBUDDY_HOME: home, CODEBUDDY_SETTINGS_PATH: settings, CODEBUDDY_HUD_DIR: dir },
+      encoding: 'utf8',
+    });
+    try {
+      assert.equal(run(home).status, 1);
+      assert.ok(!fs.existsSync(settings));
+      fs.writeFileSync(settings, '{"model":"keep"}');
+      const unrelated = path.join(home, 'other');
+      fs.mkdirSync(unrelated);
+      fs.writeFileSync(path.join(unrelated, 'keep.txt'), 'keep');
+      assert.equal(run(unrelated).status, 1);
+      assert.equal(fs.readFileSync(path.join(unrelated, 'keep.txt'), 'utf8'), 'keep');
+      assert.equal(fs.readFileSync(settings, 'utf8'), '{"model":"keep"}');
+      fs.mkdirSync(target);
+      assert.equal(run(target).status, 0);
+      const marker = path.join(target, 'old-version');
+      fs.writeFileSync(marker, 'previous');
+      const original = fs.readFileSync(settings);
+      fs.writeFileSync(settings, '{');
+      assert.equal(run(target).status, 1);
+      assert.equal(fs.readFileSync(marker, 'utf8'), 'previous');
+      fs.writeFileSync(settings, original);
+      assert.equal(run(target).status, 0);
+      assert.ok(!fs.existsSync(marker));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test('standalone bootstrap downloads a complete runtime and supports uninstall', async () => {
     const fs = require('fs');
     const os = require('os');

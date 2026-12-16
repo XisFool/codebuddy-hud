@@ -113,17 +113,21 @@ test('atomic settings writer follows symlinks and preserves POSIX metadata', {
   skip: process.platform === 'win32',
 }, () => {
   const tempRoot = makeTempDir();
-  const targetPath = path.join(tempRoot, 'managed-settings.json');
-  const settingsPath = path.join(tempRoot, 'settings.json');
+  const targetPath = path.join(tempRoot, 'dotfiles', 'settings.json');
+  const settingsPath = path.join(tempRoot, '.codebuddy', 'settings.json');
   try {
+    fs.mkdirSync(path.join(tempRoot, 'dotfiles', 'codebuddy'), { recursive: true });
+    fs.symlinkSync('dotfiles/codebuddy', path.dirname(settingsPath));
+    fs.writeFileSync(path.join(tempRoot, 'settings.json'), 'unrelated');
     fs.writeFileSync(targetPath, '{"before":true}', { mode: 0o600 });
     fs.chmodSync(targetPath, 0o600);
     const before = fs.statSync(targetPath);
-    fs.symlinkSync(path.basename(targetPath), settingsPath, 'file');
+    fs.symlinkSync('../settings.json', settingsPath, 'file');
 
     atomicWriteSettingsFile(settingsPath, '{"after":true}');
 
     const after = fs.statSync(targetPath);
+    assert.equal(fs.readFileSync(path.join(tempRoot, 'settings.json'), 'utf8'), 'unrelated');
     assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
     assert.equal(fs.readFileSync(targetPath, 'utf8'), '{"after":true}');
     assert.equal(after.mode & 0o7777, before.mode & 0o7777);

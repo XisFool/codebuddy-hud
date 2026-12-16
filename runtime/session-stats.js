@@ -255,10 +255,12 @@ function getLogicalSessionCostData(cbData, costData, opts) {
   const transcriptTruncated = Boolean(previous && previous.truncated);
   const sessionIdChanged = Boolean(previous && sessionIdHash && previous.sessionIdHash
     && sessionIdHash !== previous.sessionIdHash);
-  const contextReset = Boolean(previous && isContextReset(signal.currentInputTokens, previous.signal.currentInputTokens));
+  // Compaction can shrink the current prompt while cumulative input keeps growing.
+  const inputGrew = previous && previous.signal.totalInputTokens !== null
+    && signal.totalInputTokens > previous.signal.totalInputTokens;
   const inputCountersReset = Boolean(previous && (
     counterDropped(signal.totalInputTokens, previous.signal.totalInputTokens)
-    || contextReset
+    || (!inputGrew && isContextReset(signal.currentInputTokens, previous.signal.currentInputTokens))
   ));
   const hostCostCountersReset = Boolean(previous && costCounterDropped(cost, baseline));
   const reset = explicitClearSignal || transcriptTruncated || sessionIdChanged

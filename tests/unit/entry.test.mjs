@@ -465,6 +465,23 @@ test('--setup parses --footer, validates upfront, and prompts interactive footer
       assert.equal(fs.readFileSync(settingsPath, 'utf8'), beforeInvalid);
     }
 
+    // Ctrl+C in either prompt must abort setup before saving even an explicit theme.
+    for (const args of [['--setup'], ['--setup', '--theme', 'ocean']]) {
+      const script = `
+        process.stdin.isTTY = process.stdout.isTTY = true;
+        process.stdin.setRawMode = () => {};
+        process.argv = [process.execPath, ${JSON.stringify(copiedBin)}, ...${JSON.stringify(args)}];
+        require(${JSON.stringify(copiedBin)});
+        process.stdin.emit('keypress', '\\x03', { ctrl: true, name: 'c' });
+      `;
+      const result = await run({ bin: '-e', args: [script], env });
+      assert.equal(result.code, 0);
+      assert.equal(result.err, '');
+      assert.doesNotMatch(result.out, /setup complete/);
+      assert.ok(!fs.existsSync(path.join(tempRoot, 'codebuddy-hud.config.json')));
+      assert.equal(fs.readFileSync(settingsPath, 'utf8'), beforeInvalid);
+    }
+
     // TTY --setup prompts selectFooterInteractive after selectThemeInteractive; null keeps tui untouched
     fs.writeFileSync(settingsPath, '{"model":"keep"}');
     const cancelScript = `

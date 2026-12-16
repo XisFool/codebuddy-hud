@@ -246,7 +246,7 @@ HUD configs use strict JSON (no comments or trailing commas). A file larger than
 | :--- | :--- |
 | `CODEBUDDY_HOME` | Override the `~/.codebuddy` directory used by the HUD for installation, state, skills and cache |
 | `CODEBUDDY_SETTINGS_PATH` | Select the `settings.json` file the HUD reads and writes. Check that the host uses the same file. |
-| `CODEBUDDY_HUD_DIR` | Overrides the runtime install directory (bootstrap) |
+| `CODEBUDDY_HUD_DIR` | Sets a dedicated HUD directory. Use a new or empty directory or an existing HUD installation. Upgrades replace the entire directory, so the installer rejects the CodeBuddy home and settings directories. |
 | `CODEBUDDY_HUD_VERSION` | Sets the release tag for bootstrap installation; `--update` resolves the latest release |
 | `CODEBUDDY_HUD_MIRROR` | Prefixes install, update, and tag-lookup URLs with a mirror |
 | `CODEBUDDY_HUD_BOOTSTRAP_URL` | Overrides the bootstrap.js download source (install and `--update`) |

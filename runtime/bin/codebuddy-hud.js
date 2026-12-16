@@ -176,10 +176,13 @@ if (args.includes('--version') || args.includes('-v')) {
       }
 
       const isTTY = process.stdin.isTTY && process.stdout.isTTY;
+      let interrupted = false;
+      const onInterrupt = () => { interrupted = true; };
       let selectedTheme = explicitTheme;
       if (selectedTheme === null && isTTY) {
         const { selectThemeInteractive } = require('../theme-selector');
-        selectedTheme = await selectThemeInteractive({ config: loadConfig() });
+        selectedTheme = await selectThemeInteractive({ config: loadConfig(), onInterrupt });
+        if (interrupted) return;
       }
 
       let selectedFooter = explicitFooter;
@@ -188,7 +191,8 @@ if (args.includes('--version') || args.includes('-v')) {
         if (selectedTheme) {
           previewConfig.theme = resolveTheme({ ...previewConfig, theme: selectedTheme });
         }
-        selectedFooter = await selectFooterInteractive({ config: previewConfig });
+        selectedFooter = await selectFooterInteractive({ config: previewConfig, onInterrupt });
+        if (interrupted) return;
       }
 
       const setupOpts = {};

@@ -408,6 +408,7 @@ function selectFooterInteractive(opts) {
 
         if (key.ctrl && key.name === 'c') {
           cleanup();
+          options.onInterrupt?.();
           process.stdout.write('\n');
           resolve(null);
           return;

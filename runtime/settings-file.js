@@ -205,7 +205,7 @@ function resolveWriteTarget(targetPath) {
 
     if (!stat.isSymbolicLink()) return current;
     const link = fs.readlinkSync(current);
-    current = path.resolve(path.dirname(current), link);
+    current = path.resolve(fs.realpathSync.native(path.dirname(current)), link);
   }
   throw new Error(`Too many symbolic links while resolving settings file: ${targetPath}`);
 }

@@ -57,12 +57,12 @@ const RUNTIME_FILES = [
   'skills/hud-config/SKILL.md',
 ];
 
+function getCodeBuddyHome() {
+  return process.env.CODEBUDDY_HOME || path.join(os.homedir(), '.codebuddy');
+}
+
 function getTargetDir() {
-  if (process.env.CODEBUDDY_HUD_DIR) {
-    return path.resolve(process.env.CODEBUDDY_HUD_DIR);
-  }
-  const home = process.env.CODEBUDDY_HOME || path.join(os.homedir(), '.codebuddy');
-  return path.join(home, 'codebuddy-hud-runtime');
+  return path.resolve(process.env.CODEBUDDY_HUD_DIR || path.join(getCodeBuddyHome(), 'codebuddy-hud-runtime'));
 }
 
 function checkNodeVersion() {
@@ -91,6 +91,7 @@ function fetchUrl(url, redirectCount = 0, extraHeaders = {}) {
         return reject(new Error(`HTTP ${res.statusCode} when fetching ${url}`));
       }
       const chunks = [];
+      res.on('error', reject);
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => resolve(Buffer.concat(chunks)));
     });
@@ -238,6 +239,12 @@ async function install() {
   const isLocalCheckout = fs.existsSync(path.join(localRepoRoot, 'runtime', 'bin', 'codebuddy-hud.js'));
 
   try {
+    // Even an empty host directory will contain user settings on the next upgrade.
+    const settings = process.env.CODEBUDDY_SETTINGS_PATH;
+    if (path.relative(targetDir, getCodeBuddyHome()) === ''
+        || (settings && path.relative(targetDir, path.dirname(settings)) === '')) {
+      throw new Error('Choose a dedicated HUD directory separate from CodeBuddy settings.');
+    }
     if (isLocalCheckout) {
       console.log('  Mode: Local repository copy');
       const filesToCopy = ['package.json', 'README.md', 'LICENSE'];
@@ -275,26 +282,31 @@ async function install() {
       throw new Error(`Validation failed: ${mainBin} missing after download/copy`);
     }
 
-    // Atomic replace target directory
+    // Only replace a dedicated install, never a checkout or unrelated directory.
     const oldBackupDir = `${targetDir}.old-${process.pid}-${Date.now()}`;
-    if (fs.existsSync(targetDir)) {
-      try {
-        fs.renameSync(targetDir, oldBackupDir);
-      } catch (err) {
-        // Fallback on systems where renameSync might fail due to open locks
-        fs.rmSync(targetDir, { recursive: true, force: true });
+    const hadTarget = fs.existsSync(targetDir);
+    if (hadTarget) {
+      if (fs.readdirSync(targetDir).length && (
+        !fs.existsSync(path.join(targetDir, 'runtime', 'bin', 'codebuddy-hud.js'))
+        || fs.existsSync(path.join(targetDir, '.git'))
+        || fs.existsSync(path.join(targetDir, 'scripts', 'bootstrap.js'))
+      )) {
+        throw new Error(`Choose an empty directory or an existing HUD installation: ${targetDir}`);
       }
+      fs.renameSync(targetDir, oldBackupDir);
     }
 
     try {
       fs.renameSync(tmpDir, targetDir);
-    } catch (renameErr) {
-      // If rename fails, copy recursively and remove tmp
-      copyDirRecursiveSync(tmpDir, targetDir);
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      require(path.join(targetDir, 'runtime', 'statusline-installer.js')).setup();
+    } catch (err) {
+      // Move only the staged runtime back to tmpDir for the existing cleanup.
+      if (!fs.existsSync(tmpDir)) fs.renameSync(targetDir, tmpDir);
+      if (hadTarget) fs.renameSync(oldBackupDir, targetDir);
+      throw err;
     }
 
-    if (fs.existsSync(oldBackupDir)) {
+    if (hadTarget) {
       try {
         fs.rmSync(oldBackupDir, { recursive: true, force: true });
       } catch {
@@ -312,14 +324,6 @@ async function install() {
     } catch {
       // ignore cleanup failure for update status cache
     }
-
-    // Configure statusLine in settings.json
-    const installerPath = path.join(targetDir, 'runtime', 'statusline-installer.js');
-    const installer = require(installerPath);
-    installer.setup({
-      runtimeDir: path.join(targetDir, 'runtime'),
-      hudBin: path.join(targetDir, 'runtime', 'bin', 'codebuddy-hud.js'),
-    });
 
     console.log('\n\x1b[32m✔ codebuddy-hud successfully installed and configured!\x1b[0m');
     console.log('  Restart CodeBuddy or start a new session to see your new HUD.');

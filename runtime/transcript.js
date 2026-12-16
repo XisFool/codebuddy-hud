@@ -696,6 +696,7 @@ function createContextTracker(contextWindow) {
   let targetId = null;
   let sawUsage = false;
   const seen = new Set();
+  const usageByParent = new Map();
   const tracker = {
     status: 'unknown',
     done: false,
@@ -703,9 +704,17 @@ function createContextTracker(contextWindow) {
     consume(entry) {
       if (this.done) return;
       if (!entry || typeof entry !== 'object') return this.invalidate();
-      if (!['message', 'reasoning', 'function_call', 'function_call_result'].includes(entry.type)) return;
       const pd = entry.providerData || {};
       if (pd.isSubAgent === true) return;
+      // model-usage is attached to a message, not a link in the parent chain.
+      // Scanning backwards, keep only its newest usage until we reach that parent.
+      if (entry.type === 'model-usage') {
+        if (entry.parentId && pd.agent !== 'compact' && pd.usage && !usageByParent.has(entry.parentId)) {
+          usageByParent.set(entry.parentId, pd.usage);
+        }
+        return;
+      }
+      if (!['message', 'reasoning', 'function_call', 'function_call_result'].includes(entry.type)) return;
       if (typeof entry.id !== 'string' || !entry.id) return this.invalidate();
       if (targetId !== null && entry.id !== targetId) return;
       if (seen.has(entry.id)) return this.invalidate();
@@ -721,9 +730,10 @@ function createContextTracker(contextWindow) {
         this.done = true;
         return;
       }
-      if (pd.agent !== 'compact' && pd.usage) {
-        const input = pd.usage.inputTokens ?? pd.usage.input_tokens;
-        const output = pd.usage.outputTokens ?? pd.usage.output_tokens;
+      const usage = usageByParent.get(entry.id) || (pd.agent !== 'compact' && pd.usage);
+      if (usage) {
+        const input = usage.inputTokens ?? usage.input_tokens;
+        const output = usage.outputTokens ?? usage.output_tokens;
         // The payload's current_usage.input_tokens may have the cache deducted by
         // the host (0 on DeepSeek / providers where miss is treated as creation),
         // or it may carry the full un-deducted prompt. Match either the restored
