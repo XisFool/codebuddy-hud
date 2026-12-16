@@ -1,7 +1,7 @@
 # CodeBuddy HUD 系统架构设计全景文档
 
 > **目标版本：** `v0.4.0+`  
-> **宿主核验版本：** [CodeBuddy Code CLI v2.188.0](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.188.0)，Windows，2026-12-01。
+> **宿主核验基线：** [CodeBuddy Code CLI v2.188.0](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.188.0)，Windows，2026-12-01。§4 的刷新行为于 2026-12-16 在 v2.191.3 上复核。
 > **底层运行环境：** 纯 Node.js 标准库 (`>= 18.0.0`，绝对零外部 npm 依赖)
 
 ---
@@ -136,7 +136,18 @@ graph TD
 
 宿主在已收 stdout 文本不足 10240 个 UTF-16 码元时追加整块。实测单次写入 16000 个 ASCII 字符，全部保留。命令成功时，宿主去除每行首尾空白，保留前三个非空行。
 
-在 Windows 上运行 v2.188.0 发布包的状态栏方法，复现了两种故障。第一，父进程事件循环阻塞 5.3 秒后，5 秒超时回调先于子进程的 `close` 回调执行。独立进程已确认子进程退出，宿主仍返回超时和空文本。第二，两次刷新耗时不同时，第 2 帧先完成、第 1 帧后完成，状态栏管理器最终保留第 1 帧。超时判定和结果写回都由宿主管理。
+在 Windows 上复测了状态栏服务和管理器方法。两项问题此前也在 v2.188.0 上复现过。[CodeBuddy Code CLI v2.191.3 发布包](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.191.3)
+
+| 现象 | 受控复现与结果 |
+| --- | --- |
+| 命令提前退出，状态栏仍判为超时 | 启动立即输出并退出的命令，再让宿主事件循环阻塞超过 5 秒。独立进程在 466 ms 内确认命令已退出。宿主恢复后先报告 `Command execution timeout and failed to terminate the process` 和空文本，随后 `close` 回调报告退出码 `0`。普通成功和非零退出的对照测试分别得到有效文本和带实际退出码的错误。 |
+| 旧帧覆盖新帧 | 让第一条命令启动后延迟约 1.2 秒输出，再安排一次快速刷新。发布顺序为第 2 帧、第 1 帧，宿主最后保留第 1 帧。去抖只影响尚未启动的刷新，管理器写入结果时未检查它是否已被更新的刷新取代。 |
+
+另外在隔离的交互终端测试了 `/clear`。让第 1 次状态行调用读取当时的 `session_id`，再延迟约 2.85 秒输出。读到第 1 次调用后执行 `/clear`，后续调用立即输出。两个 stdin JSON 的 `session_id` 不同，终端先显示新会话的第 2 帧，再显示旧会话的第 1 帧。
+
+阻塞测试验证了误判条件。排查具体会话时，结合 `Status line command failed` 的错误详情和子进程实际完成时间判断。单条超时日志无法区分命令本身运行过久和宿主延迟处理 `close`。
+
+在另一次 2.191.3 隔离交互测试中，`/compact` 成功后仍显示上一帧。切换权限模式触发刷新时，宿主省略了 `context_window.current_usage`。HUD 读取该帧与 transcript 后，显示 `--` 并提示等待压缩后的用量。
 
 ```mermaid
 sequenceDiagram

@@ -1,7 +1,7 @@
 # CodeBuddy HUD System Architecture
 
 > **Target Version:** `v0.4.0+`  
-> **Host version checked:** [CodeBuddy Code CLI v2.188.0](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.188.0) on Windows, 2026-12-01.
+> **Host verification baseline:** [CodeBuddy Code CLI v2.188.0](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.188.0) on Windows, 2026-12-01. The refresh behavior in §4 was rechecked on v2.191.3 on 2026-12-16.
 > **Engine Baseline:** Pure Node.js Standard Library (`>= 18.0.0`, Zero npm dependencies)
 
 ---
@@ -134,7 +134,18 @@ The status line manager schedules a refresh at startup and on **session / result
 
 The host appends a whole stdout chunk whenever the text collected so far is shorter than 10240 UTF-16 code units. A single write of 16000 ASCII characters was retained in full. On success the host trims each line and keeps the first three non-empty lines.
 
-Two controlled tests ran the status line methods from the v2.188.0 release on Windows. With the parent event loop blocked for 5.3 s, the 5 s timeout callback ran before the child’s `close` callback. A separate process confirmed that the child had already exited. The host still returned an empty result with a timeout error. In a separate test, two refreshes with different execution times completed in the order 2, 1. The status line manager retained frame 1 as its final result. The host controls both the timeout decision and the order in which it applies results.
+Controlled tests reran the status line service and manager methods on Windows. Both issues had also been reproduced on v2.188.0. [CodeBuddy Code CLI v2.191.3 release](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.191.3)
+
+| Symptom | Controlled test and result |
+| --- | --- |
+| A command exits early but the host reports a timeout | Start a command that prints and exits immediately, then block the host event loop for over 5 seconds. A separate process confirmed the command had exited within 466 ms. On resuming, the host returned empty text with `Command execution timeout and failed to terminate the process`. The `close` callback then reported exit code `0`. Successful and nonzero exits in the controls returned valid text and an error with the actual exit code, respectively. |
+| An older frame replaces a newer frame | Let the first command wait about 1.2 seconds before it prints, then schedule a second refresh using a fast command. The manager published frame 2 followed by frame 1, which remained visible. Debouncing only affects refreshes that have yet to start. The manager applies each result without checking whether a newer refresh has superseded it. |
+
+A separate test ran `/clear` in an isolated interactive terminal. The first status line invocation read its `session_id` and waited about 2.85 seconds before printing. We ran `/clear` after the first read, and the next invocation printed immediately. The two stdin payloads had different `session_id` values. The terminal showed frame 2 for the new session followed by frame 1 for the old session.
+
+The blocking test establishes when a false timeout can occur. For an individual session, compare the error details in `Status line command failed` with when the process actually finished. A timeout entry alone cannot distinguish a slow command from delayed `close` handling in the host.
+
+In another isolated 2.191.3 session, the previous frame stayed visible after `/compact` succeeded. Changing permission mode triggered a refresh, and the host omitted `context_window.current_usage`. Given that frame and the transcript, the HUD displayed `--` with a message that it was waiting for post-compaction usage.
 
 ```mermaid
 sequenceDiagram

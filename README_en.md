@@ -41,10 +41,10 @@ Context Token 249k/1M [###-------] 25%  |  out 1.1k  |  cache 96.8%
 ### Layout breakdown
 
 - **Line 1 (identity)**: model name, reasoning effort (e.g. `● max`), Git branch (`*` means uncommitted changes), workspace directory name, current permission mode.
-- **Line 2 (resources)** shows context input, window usage, output tokens and recent prompt cache hit rate. The HUD uses `used_percentage` to decide whether to add cached tokens back. If the sum exceeds the known window size, it keeps the raw input count, which can differ from the percentage. When the HUD detects stale usage after `/compact`, it shows `--` for input and waits for fresh data.
+- **Line 2 (resources)** shows context input, window usage, output tokens and recent prompt cache hit rate. The HUD uses `used_percentage` to decide whether to add cached tokens back. If the sum exceeds the known window size, it keeps the raw input count, which can differ from the percentage. The host may leave the last frame visible when `/compact` completes. On a later refresh, if the HUD uses the transcript to identify missing or stale post-compaction usage, it shows `--` for input and waits for fresh data.
 - **Line 3 (session activity)** shows `Δ +N -M` (`[D]` in ASCII), credits, duration, the active tool and completed call counts for up to three tools this turn. Diff stats and duration use a session baseline. Credits and tool activity come from the transcript.
 
-CodeBuddy Code 2.191.0 keeps the first three non-empty HUD lines. The HUD omits lines without data and uses `--` for some missing values, such as `cache --`.
+CodeBuddy Code 2.191.3 keeps the first three non-empty HUD lines. The HUD omits lines without data and uses `--` for some missing values, such as `cache --`.
 
 ---
 
@@ -289,22 +289,23 @@ Usage of the mirror and fork variables is covered in [docs/install-advanced.md](
 
 ## Host Refresh Mechanism & Constraints
 
-**Why don't duration and tool activity update every second?** The statusLine manager in CodeBuddy Code **2.191.0** refreshes on events and does not poll while idle.
+**Why don't duration and tool activity update every second?** The CodeBuddy Code status line manager refreshes on events and does not poll while idle. The behavior below was verified against the **2.191.3** release on Windows.
 
 - **Scheduling.** Startup schedules a refresh. The manager then listens for `session`, `result`, `permission`, `settings`, `cost` and `runtimeModelChanged`. Each trigger resets a **300 ms** timer. Model changes trigger a refresh only for the current session.
 - **Output.** The host starts a child process for each invocation and sends JSON on stdin. If the text collected so far is shorter than **10,240 UTF-16 code units**, the host appends the entire next stdout chunk. The total can exceed that threshold. On success, the host trims each line and keeps the first three non-empty lines.
-- **Timeouts and ordering.** If the **5-second** timeout callback runs before the child's `close` handler, the host attempts to stop the child and hides the HUD, even if the child has exited. A successful refresh restores it. Overlapping runs can finish out of order and an older result can replace a newer one.
+- **Intermittently blank HUD.** The host waits for the child's `close` callback. In a controlled test, the command exited within **5 seconds** while the host event loop was blocked. The timeout callback ran first and the host cleared the HUD. A later successful refresh restores it. For a blank HUD, check the specific error in the `Status line command failed` log entry.
+- **Older content replaces newer content.** The 300 ms debounce only combines refreshes that have yet to start. When commands overlap, the host applies results in completion order. In an isolated test, we delayed the original session's command and ran `/clear`. The terminal displayed the new session's frame and then replaced it with the original session's frame.
 
-Verified against the 2.191.0 package and isolated Windows CLI sessions. See [architecture and troubleshooting](docs/architecture.md) §4 and §7 for reproduction details.
+See the [host execution flow](docs/architecture.md#4-execution-lifecycle--timing) for the test conditions and results.
 
 ### Why does reasoning effort differ from the model picker or native footer?
 
-In an isolated test with CodeBuddy Code **2.191.0**, we switched from `max` to a custom model supporting `low / medium / high`. The picker showed `Low`. Pressing Enter left the native footer at `max`, while the local mock endpoint received `high` in the main request. The host can adjust effort to model capabilities. None of these displays alone confirms the value sent.
+In an isolated Windows test with CodeBuddy Code **2.191.3**, we started with a global setting of `max` and used `/model` to select a custom model supporting `low / medium / high`. The picker showed `Low`. Pressing Enter left the native footer at `max`, and the main request to the local mock endpoint used `reasoning_effort: "high"`. The host can adjust effort to the model's capabilities.
 
 | Symptom | What to check |
 | --- | --- |
 | Enter skips the remembered level | Adjust the level with the arrow keys before confirming. The picker can remember an adjustment even after Esc. |
-| Changing only the Session level on the same model leaves the HUD unchanged | The host may skip the refresh. Even on the next refresh, both the statusLine input and the `/model` confirmation can omit the session level. |
+| Changing only the Session level on the same model leaves the HUD unchanged | The host may skip the immediate refresh. In the 2.191.3 test, the next main request used the new level. The `/model` confirmation and later statusLine input omitted it. |
 | The model rejects `/effort max` | Check the command result. If the last accepted level was `low`, the HUD keeps `low` once a refresh reads the rejection. |
 | The HUD shows an old level or another session's choice | A previous `/effort` in this session can take priority over a later `/model` selection. Another session can also overwrite global settings. Check the latest `/effort` result before setting a supported level again. Standard `/effort` levels update global settings. |
 
