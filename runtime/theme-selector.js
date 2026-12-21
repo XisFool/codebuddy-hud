@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const readline = require('readline');
-const { THEME_PRESETS, resolveTheme, isPresetName } = require('./config');
+const { THEME_PRESETS, loadConfig, isPresetName } = require('./config');
 const { getUserConfigPath, getSettingsPath } = require('./paths');
 const { sanitizeTerminalText } = require('./sanitize');
 const { getI18n } = require('./lang');
@@ -57,19 +57,7 @@ function saveUserTheme(themeName) {
 }
 
 function getActiveThemeName() {
-  try {
-    const configPath = getUserConfigPath();
-    if (fs.existsSync(configPath)) {
-      const userConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      if (userConfig && typeof userConfig === 'object' && !Array.isArray(userConfig)
-          && isPresetName(userConfig.theme)) {
-        return userConfig.theme;
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return 'ocean';
+  return loadConfig().theme.name;
 }
 
 function renderThemePreview(themeName, mode = 'dark') {
@@ -119,7 +107,7 @@ function selectThemeInteractive(opts) {
   const options = opts || {};
   const { t } = getI18n(options.config);
   const isTTY = process.stdin.isTTY && process.stdout.isTTY;
-  const initialTheme = options.initialTheme || getActiveThemeName();
+  const initialTheme = options.initialTheme || options.config?.theme?.name || getActiveThemeName();
 
   if (!isTTY) {
     return Promise.resolve(initialTheme);
@@ -274,7 +262,7 @@ function selectThemeInteractive(opts) {
 
 function printThemesList(config) {
   const { t } = getI18n(config);
-  const current = getActiveThemeName();
+  const current = config?.theme?.name || getActiveThemeName();
   console.log(`\n${BOLD}${t('availableThemes')}:${RESET}\n`);
   for (let i = 0; i < THEMES.length; i++) {
     const item = THEMES[i];

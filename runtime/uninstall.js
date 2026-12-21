@@ -395,7 +395,7 @@ function uninstall(options) {
   if (cleaned.length === 0) {
     console.log('Nothing to uninstall.');
   } else {
-    console.log('codebuddy-hud uninstalled:');
+    console.log(settingsCleaned ? 'codebuddy-hud uninstalled:' : 'codebuddy-hud uninstall incomplete:');
     for (const msg of cleaned) {
       console.log(`  - ${msg}`);
     }

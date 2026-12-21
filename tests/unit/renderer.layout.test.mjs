@@ -126,6 +126,11 @@ describe('renderHUD', () => {
     assert.equal(output.split('\n').length, 2);
   });
 
+  it('falls back to three lines for an invalid maxLines', () => {
+    const config = { ...defaultConfig, display: { ...defaultConfig.display, maxLines: 'abc' } };
+    assert.equal(renderHUD(fullPayload, config).split('\n').length, 3);
+  });
+
   it('never exceeds three lines even when untrusted config requests more', () => {
     const config = { ...defaultConfig, display: { ...defaultConfig.display, maxLines: 9999 } };
     assert.ok(renderHUD(fullPayload, config).split('\n').length <= 3);
@@ -144,6 +149,10 @@ describe('renderHUD', () => {
       const output = renderHUD({ ...fullPayload, cwd: dir, transcript_path: transcript }, defaultConfig);
       const line2 = output.split('\n')[1];
       assert.ok(line2.includes('cache 90.0%'), line2);
+      const config = { ...defaultConfig, display: { ...defaultConfig.display, showTokenBar: false } };
+      const cacheOnly = renderHUD({ ...fullPayload, cwd: dir, transcript_path: transcript }, config).split('\n')[1];
+      assert.match(cacheOnly, /cache 90\.0%/);
+      assert.doesNotMatch(cacheOnly, /Context Token/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -19,6 +19,7 @@ test('installer tests preserve the checkout shim and inherited user state', () =
   try {
     // Reproduce a live installation in a disposable checkout, never the user's.
     fs.cpSync(path.join(repoRoot, 'runtime'), runtimeDir, { recursive: true });
+    fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(tempRoot, 'package.json'));
     fs.mkdirSync(unitDir, { recursive: true });
     fs.mkdirSync(userHome);
     const testFile = path.join(unitDir, 'statusline-installer.test.mjs');

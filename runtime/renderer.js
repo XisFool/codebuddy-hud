@@ -127,8 +127,8 @@ function renderHUD(cbData, config, options) {
   lines.push(line1Parts.join(divider));
 
   // Line 2: Context Window & Tokens (Hollow Progress Bar + Dimmed Breakdown)
+  const line2Parts = [];
   if (tokenData && disp.showTokenBar !== false) {
-    const line2Parts = [];
     const dot = color(` ${glyphs.dot} `, 'gray');
     const usage = cbData.context_window.current_usage;
     const hasInput = usage && Number.isFinite(usage.input_tokens) && usage.input_tokens >= 0;
@@ -161,32 +161,34 @@ function renderHUD(cbData, config, options) {
     if (contextStatus !== 'stale') {
       line2Parts.push(`${color('out ', 'gray')}${color(hasOutput ? formatTokens(tokenData.outTokens) : '--', themeAccent)}`);
     }
+  }
 
-    if (disp.showCacheHitRate !== false) {
-      // Real cache telemetry lives in the transcript's providerData. Two
-      // shapes exist there: rawUsage (authoritative, hit + miss ===
-      // prompt_tokens) and the hard-zero cache_read_input_tokens trap field.
-      // The badge answers "is the cache warm right now": it aggregates the
-      // calls inside the transcript scan window — at most the most recent
-      // 200 records / 256KiB before EOF. Early in a turn that window is the
-      // whole turn; once a turn outgrows the budget the window slides to the
-      // newest calls. The contract is a RECENT hit rate — never a single
-      // call (the payload's newest-call figure swings ~0%↔99%) and never a
-      // claimed whole-turn average.
-      // No payload fallback: echoing the statusLine payload's cache fields
-      // would present one call as the window. With no usable transcript
-      // telemetry the badge degrades to `cache --`.
-      let cacheMetrics = turnUsage
-        ? metricsFromPromptCache(turnUsage.hitTokens, turnUsage.promptTokens)
-        : null;
-      if (cacheMetrics === null) {
-        cacheMetrics = { available: false };
-      }
-      const cacheThresholds = config.cacheHitThresholds || {};
-      const cacheBadge = formatTurnCacheBadge(cacheMetrics, 'cache', false, cacheThresholds);
-      line2Parts.push(cacheBadge);
+  if (tokenData && disp.showCacheHitRate !== false) {
+    // Real cache telemetry lives in the transcript's providerData. Two
+    // shapes exist there: rawUsage (authoritative, hit + miss ===
+    // prompt_tokens) and the hard-zero cache_read_input_tokens trap field.
+    // The badge answers "is the cache warm right now": it aggregates the
+    // calls inside the transcript scan window — at most the most recent
+    // 200 records / 256KiB before EOF. Early in a turn that window is the
+    // whole turn; once a turn outgrows the budget the window slides to the
+    // newest calls. The contract is a RECENT hit rate — never a single
+    // call (the payload's newest-call figure swings ~0%↔99%) and never a
+    // claimed whole-turn average.
+    // No payload fallback: echoing the statusLine payload's cache fields
+    // would present one call as the window. With no usable transcript
+    // telemetry the badge degrades to `cache --`.
+    let cacheMetrics = turnUsage
+      ? metricsFromPromptCache(turnUsage.hitTokens, turnUsage.promptTokens)
+      : null;
+    if (cacheMetrics === null) {
+      cacheMetrics = { available: false };
     }
+    const cacheThresholds = config.cacheHitThresholds || {};
+    const cacheBadge = formatTurnCacheBadge(cacheMetrics, 'cache', false, cacheThresholds);
+    line2Parts.push(cacheBadge);
+  }
 
+  if (line2Parts.length) {
     lines.push(line2Parts.join(divider));
   }
 
@@ -225,7 +227,7 @@ function renderHUD(cbData, config, options) {
   const line3 = renderDiffSegment(diffStats, costData, config, glyphs, creditSpend, toolSegment);
   if (line3) lines.push(line3);
 
-  const maxLines = disp.maxLines || 3;
+  const maxLines = Number.isInteger(disp.maxLines) && disp.maxLines > 0 ? disp.maxLines : 3;
   return lines.slice(0, maxLines).join('\n');
 }
 

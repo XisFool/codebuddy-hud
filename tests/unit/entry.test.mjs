@@ -112,6 +112,8 @@ test('setup and uninstall failures still exit 0 without a stack trace', async ()
       assert.equal(r.code, 0, `${arg}: ${r.err}`);
       assert.ok(!/\n\s*at \S+ \(/.test(r.err), `${arg} leaked a stack: ${r.err}`);
     }
+    const r = await run({ args: ['--uninstall'], env: { ...env, CODEBUDDY_SETTINGS_PATH: blocker }, bin: copiedBin });
+    assert.match(r.out, /uninstall incomplete/);
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -480,6 +482,22 @@ test('--setup parses --footer, validates upfront, and prompts interactive footer
       assert.doesNotMatch(result.out, /setup complete/);
       assert.ok(!fs.existsSync(path.join(tempRoot, 'codebuddy-hud.config.json')));
       assert.equal(fs.readFileSync(settingsPath, 'utf8'), beforeInvalid);
+    }
+
+    const themePath = path.join(tempRoot, 'codebuddy-hud.config.json');
+    const custom = '{"theme":{"name":"amber","primary":"blue"}}';
+    fs.writeFileSync(themePath, custom);
+    for (const args of [['--theme'], ['--setup', '--footer', 'full']]) {
+      const script = `
+        process.stdin.isTTY = process.stdout.isTTY = true;
+        process.stdin.setRawMode = () => {};
+        process.argv = [process.execPath, ${JSON.stringify(copiedBin)}, ...${JSON.stringify(args)}];
+        require(${JSON.stringify(copiedBin)});
+        process.stdin.emit('keypress', '\\r', { name: 'return' });
+      `;
+      const result = await run({ bin: '-e', args: [script], env });
+      assert.match(result.out, /\(amber\)/);
+      assert.equal(fs.readFileSync(themePath, 'utf8'), custom);
     }
 
     // TTY --setup prompts selectFooterInteractive after selectThemeInteractive; null keeps tui untouched

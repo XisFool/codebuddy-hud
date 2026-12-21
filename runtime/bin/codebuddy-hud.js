@@ -178,8 +178,10 @@ if (args.includes('--version') || args.includes('-v')) {
       let selectedTheme = explicitTheme;
       if (selectedTheme === null && isTTY) {
         const { selectThemeInteractive } = require('../theme-selector');
-        selectedTheme = await selectThemeInteractive({ config: loadConfig(), onInterrupt });
+        const config = loadConfig();
+        selectedTheme = await selectThemeInteractive({ config, onInterrupt });
         if (interrupted) return;
+        if (selectedTheme === config.theme.name) selectedTheme = null;
       }
 
       let selectedFooter = explicitFooter;
@@ -224,7 +226,7 @@ if (args.includes('--version') || args.includes('-v')) {
         }
       } else if (process.stdin.isTTY && process.stdout.isTTY) {
         const selected = await selectThemeInteractive({ config });
-        if (selected) {
+        if (selected && selected !== config.theme.name) {
           const savedPath = saveUserTheme(selected);
           console.log(`\x1b[32m✔\x1b[0m ${t('themeSetSuccess')} '\x1b[1m${selected}\x1b[0m' (${t('themeSavedTo')} ${sanitizeTerminalText(savedPath, 512)})\n`);
         }
