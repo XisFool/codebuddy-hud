@@ -292,7 +292,7 @@ Usage of the mirror and fork variables is covered in [docs/install-advanced.md](
 
 ## Host Refresh Mechanism & Constraints
 
-**Why don't duration and tool activity update every second?** The CodeBuddy Code status line manager refreshes on events and does not poll while idle. The behavior below was verified against the **2.191.3** release on Windows.
+**Why don't duration and tool activity update every second?** The CodeBuddy Code status line manager refreshes on events and does not poll while idle. The behavior below was verified against the **2.191.3** release on Windows and statically rechecked against **2.191.9** with no change (no signed-in replay).
 
 - **Scheduling.** Startup schedules a refresh. The manager then listens for `session`, `result`, `permission`, `settings`, `cost` and `runtimeModelChanged`. Each trigger resets a **300 ms** timer. Model changes trigger a refresh only for the current session.
 - **Output.** The host starts a child process for each invocation and sends JSON on stdin. If the text collected so far is shorter than **10,240 UTF-16 code units**, the host appends the entire next stdout chunk. The total can exceed that threshold. On success, the host trims each line and keeps the first three non-empty lines.
@@ -303,7 +303,7 @@ See the [host execution flow](docs/architecture.md#4-execution-lifecycle--timing
 
 ### Why does reasoning effort differ from the model picker or native footer?
 
-In an isolated Windows test with CodeBuddy Code **2.191.3**, we started with a global setting of `max` and used `/model` to select a custom model supporting `low / medium / high`. The picker showed `Low`. Pressing Enter left the native footer at `max`, and the main request to the local mock endpoint used `reasoning_effort: "high"`. The host can adjust effort to the model's capabilities.
+In an isolated Windows test with CodeBuddy Code **2.191.3**, we started with a global setting of `max` and used `/model` to select a custom model supporting `low / medium / high`. The picker showed `Low`. Pressing Enter left the native footer at `max`, and the main request to the local mock endpoint used `reasoning_effort: "high"`. The host can adjust effort to the model's capabilities (static review of **2.191.9** confirmed this logic and that same-model `setOverrideThinking` still emits no refresh event).
 
 | Symptom | What to check |
 | --- | --- |

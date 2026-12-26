@@ -1,7 +1,7 @@
 # CodeBuddy HUD 系统架构设计全景文档
 
 > **目标版本：** `v0.4.0+`  
-> **宿主核验基线：** [CodeBuddy Code CLI v2.188.0](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.188.0)，Windows，2026-12-01。§4 的刷新行为于 2026-12-16 在 v2.191.3 上复核。
+> **宿主核验基线：** [CodeBuddy Code CLI v2.188.0](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.188.0)，Windows，2026-12-01。§4 的刷新行为于 2026-12-16 在 v2.191.3 上复核，并于 2026-12-25 对 [v2.191.9](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.191.9) 发布包做静态复核（未在登录会话中回放）。
 > **底层运行环境：** 纯 Node.js 标准库 (`>= 18.0.0`，绝对零外部 npm 依赖)
 
 ---
@@ -136,11 +136,11 @@ graph TD
 
 宿主在已收 stdout 文本不足 10240 个 UTF-16 码元时追加整块。实测单次写入 16000 个 ASCII 字符，全部保留。命令成功时，宿主去除每行首尾空白，保留前三个非空行。
 
-在 Windows 上复测了状态栏服务和管理器方法。两项问题此前也在 v2.188.0 上复现过。[CodeBuddy Code CLI v2.191.3 发布包](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.191.3)
+在 Windows 上复测了状态栏服务和管理器方法。两项问题此前也在 v2.188.0 上复现过；v2.191.9 发布包静态复核确认上述调度、超时、无并发取消/序号校验、10240/3 行上限、失败清空与 Windows `shell: true` 行为均未变化。[CodeBuddy Code CLI v2.191.3 发布包](https://www.npmjs.com/package/@tencent-ai/codebuddy-code/v/2.191.3)
 
 | 现象 | 受控复现与结果 |
 | --- | --- |
-| 命令提前退出，状态栏仍判为超时 | 启动立即输出并退出的命令，再让宿主事件循环阻塞超过 5 秒。独立进程在 466 ms 内确认命令已退出。宿主恢复后先报告 `Command execution timeout and failed to terminate the process` 和空文本，随后 `close` 回调报告退出码 `0`。普通成功和非零退出的对照测试分别得到有效文本和带实际退出码的错误。 |
+| 命令提前退出，状态栏仍判为超时 | 启动立即输出并退出的命令，再让宿主事件循环阻塞超过 5 秒。独立进程在 466 ms 内确认命令已退出。宿主恢复后先报告 `Command execution timeout and failed to terminate the process` 和空文本；测试夹具观测到随后 `close` 回调的退出码为 `0`（v2.191.9 发布包中，超时锁存后 `close` 回调直接静默返回，不再写入日志）。普通成功和非零退出的对照测试分别得到有效文本和带实际退出码的错误。 |
 | 旧帧覆盖新帧 | 让第一条命令启动后延迟约 1.2 秒输出，再安排一次快速刷新。发布顺序为第 2 帧、第 1 帧，宿主最后保留第 1 帧。去抖只影响尚未启动的刷新，管理器写入结果时未检查它是否已被更新的刷新取代。 |
 
 另外在隔离的交互终端测试了 `/clear`。让第 1 次状态行调用读取当时的 `session_id`，再延迟约 2.85 秒输出。读到第 1 次调用后执行 `/clear`，后续调用立即输出。两个 stdin JSON 的 `session_id` 不同，终端先显示新会话的第 2 帧，再显示旧会话的第 1 帧。
@@ -200,10 +200,10 @@ HUD 逆向扫描 transcript 尾部，聚合扫描窗口内的 API 调用与工�
 关闭 `display.showGitBranch` 可跳过 Git 检测。仅关闭 `display.showGitDirty` 时只读取 HEAD，不访问 Git 状态缓存或启动 Git 子进程。默认完整模式在缓存未命中时免 shell 运行 `git status`，使用正负缓存减少重复查询。超时和缓存规则见 [module-reference.md §12](module-reference.md#12-runtimegitjs--git-分支与状态探测器)。
 
 ### 5.3 会话基线捕获与 `/clear` 判定 (`session-stats.js`)
-`/clear` 创建并切换到新会话，宿主按会话 ID 选择 transcript，但宿主累计的行数、耗时与 token 可能出现负增量或残留历史，因此 HUD 在状态目录记录会话基线，并在检测到「上下文断崖 / 回到初值 / 累计量倒退 / transcript 或 session 切换 / 显式清除信号」等重置迹象时重建基线，使 Δ 与 ⏱ 严格反映当前会话增量。identity 未命中即视为新会话，直接以当前 payload 累计为新基线，不依赖任何跨 identity 共享状态（旧 handoff 机制已退役）。判定条件、阈值与状态 schema 见 [module-reference.md §11](module-reference.md#11-runtimesession-statsjs--会话基线与-clear-重置状态机) 与 [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理)。
+CLI `/clear` 创建并切换到新会话，宿主按会话 ID 选择 transcript（另据 v2.191.9 静态核验，ACP 路径存在原地写入 `isSessionSeparator: true` 而不切换会话 ID 的分支；v2.191.4 `#215830` 修复的是分隔符后的上下文占用统计，不涉及 statusLine 并发乱序），但宿主累计的行数、耗时与 token 可能出现负增量或残留历史，因此 HUD 在状态目录记录会话基线，并在检测到「上下文断崖 / 回到初值 / 累计量倒退 / transcript 或 session 切换 / 显式清除信号」等重置迹象时重建基线，使 Δ 与 ⏱ 严格反映当前会话增量。identity 未命中即视为新会话，直接以当前 payload 累计为新基线，不依赖任何跨 identity 共享状态（旧 handoff 机制已退役）。判定条件、阈值与状态 schema 见 [module-reference.md §11](module-reference.md#11-runtimesession-statsjs--会话基线与-clear-重置状态机) 与 [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理)。
 
 ### 5.4 增量 SHA-256 Credits Checkpoint (`transcript.js`)
-每次事件都全量重扫长 JSONL 会重复解析已有消费记录，因此以 transcript 绝对路径的 SHA-256 隔离状态文件，仅从 `offset` 增量解析，并以大小、mtime/ctime 与内容哈希识别截断、轮转与原地覆写后整体重建。扫描受 100ms 预算约束：未完成时保存进度并返回 `complete: false`，渲染层**隐藏** Credits 且不回退 payload（Credits 仅取 transcript 增量，真实遥测契约见 §1）；写到一半的尾行留待下次续读。扫描完成后，HUD 按记录累加 `providerData.rawUsage.credit`，独立 `credit-usage` 记录可能漏计，同一消息的重复记录可能多计。预算、失效条件与 version 5 schema 见 [module-reference.md §10](module-reference.md#10-runtimetranscriptjs--逆向滑窗遥测与-checkpoint-状态机) 与 [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理)。
+每次事件都全量重扫长 JSONL 会重复解析已有消费记录，因此以 transcript 绝对路径的 SHA-256 隔离状态文件，仅从 `offset` 增量解析，并以大小、mtime/ctime 与内容哈希识别截断、轮转与原地覆写后整体重建。扫描受 100ms 预算约束：未完成时保存进度并返回 `complete: false`，渲染层**隐藏** Credits 且不回退 payload（Credits 仅取 transcript 增量，真实遥测契约见 §1）；写到一半的尾行留待下次续读。扫描完成后，HUD 按记录累加 `providerData.rawUsage.credit`，独立 `credit-usage` 记录可能漏计，同一消息的重复记录可能多计（v2.189.0+ 宿主汇总还支持 `stage:team:` 全局去重、`billingUsage` 与 `providerData.credit`）。预算、失效条件与 version 5 schema 见 [module-reference.md §10](module-reference.md#10-runtimetranscriptjs--逆向滑窗遥测与-checkpoint-状态机) 与 [§15](module-reference.md#15-runtimepathsjs--跨平台路径解析与目录管理)。
 
 ### 5.5 多层级配置合并与主题引擎 (`config.js`)
 配置按「内置默认 → 随包 → 用户全局 → 项目局部」四层 `deepMerge`，再由 `resolveTheme` 后处理（后处理而非合并层；`--theme <name>` 是写入用户配置的持久操作，不是运行时覆盖层）。项目配置不可信，因此合并跳过 `__proto__`、限制递归深度，主题覆盖值只能是严格 SGR 序列或受限短字符串，未知颜色名降级为无样式文本，阻断项目配置的终端注入。effort 的 transcript 信号按 transcript 哈希持久化，使长任务可凭尾部扫描裁决并在冷启动时有兜底。5 套预设、校验规则与 effort 解析链见 [module-reference.md §3](module-reference.md#3-runtimeconfigjs--多层配置合并与主题引擎) 与 [§8](module-reference.md#8-runtimemodel-infojs--推理强度归一化与-credits-解析)。

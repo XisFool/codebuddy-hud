@@ -142,6 +142,8 @@ export function num(val: any): number;
 }
 ```
 
+> **说明（v2.191.9 静态核验）**：上述结构仅列出 HUD 读取的关键字段。真实宿主 payload 还会输出 `hook_event_name`、`session_name`、`workspace.project_dir`、`workspace.added_dirs`、`output_style`、`context_window.remaining_percentage`、`exceeds_200k_tokens` 以及可选的 `vim`、`team`（无顶层 `agents`/`tasks`，`model` 仍不含 effort，`total_cost_usd` 仍固定为 `0`）。
+
 ---
 
 ## 3. `runtime/config.js` — 多层配置合并与主题引擎
@@ -351,8 +353,8 @@ export function getTurnMetricsAndActivity(
 - Cache 字段优先级：`rawUsage.prompt_tokens` 有效时取 `prompt_cache_hit_tokens` → `prompt_tokens_details.cached_tokens` → `cached_tokens` → 0；否则 `usage.inputTokens` 有效时取 `sum(usage.inputTokensDetails[].cached_tokens)`。有分母但缺少可识别的命中明细时按 0 计入。
 - v2.188.0 对照样例：原始 prompt 为 100、`cache_read_input_tokens=0`、`prompt_cache_hit_tokens=80`、`prompt_cache_miss_tokens=20` 时，宿主 statusLine 给出读取 80、创建 0、剩余输入 20。若只提供 `prompt_tokens=100` 和 `cache_read_input_tokens=80`，宿主仍识别 80 个缓存命中 token，HUD 则计为 0/100。
 - 会话 Credits 另用前向 checkpoint 扫描（状态 schema 见 §15），分块循环预算 100ms，从 `offset` 续读，未写完的尾行不提交。`complete: false` 表示预算耗尽、短读或尾行未完成：累计值与调用数为 `null`，checkpoint 仍可续扫；渲染层隐藏 Credits，禁止 payload 兜底。
-- `complete: true` 表示已扫至文件末尾。HUD 逐条累加 `providerData.rawUsage.credit`。v2.188.0 宿主历史汇总还读取 `credit-usage` 的 `providerData.credit`，并按请求及消息或阶段标识去重。用合成 JSONL 对照两种算法：模型消费 1 加生成工具阶段消费 2，宿主汇总为 3、HUD 为 1；同一请求和消息的消费 1 出现两次，宿主为 1、HUD 为 2。
-- `contextStatus` 在压缩后尚无新用量时为 `stale`。当前消息链上匹配 payload 的普通调用记录（含 `model-usage`）可将其恢复为 `fresh`。
+- `complete: true` 表示已扫至文件末尾。HUD 逐条累加 `providerData.rawUsage.credit`。v2.188.0 宿主历史汇总还读取 `credit-usage` 的 `providerData.credit`，并按请求及消息或阶段标识去重。用合成 JSONL 对照两种算法：模型消费 1 加生成工具阶段消费 2，宿主汇总为 3、HUD 为 1；同一请求和消息的消费 1 出现两次，宿主为 1、HUD 为 2。v2.191.9 静态核验显示，自 v2.189.0 起宿主汇总（`collectRequestCreditsFromHistory` 及 `/cost` 路径的 `collectFacts`）还增加了 `stage:team:` 全局去重、`billingUsage` 与 `providerData.credit` 支持。
+- `contextStatus` 在压缩后尚无新用量时为 `stale`。当前消息链上匹配 payload 的普通调用记录（含 `model-usage`）可将其恢复为 `fresh`。v2.191.9 的 `createCompactBoundary` 仅写入 `isCompacted`、`isCompactInternal`、`isSummary`、`compactType`，不写入 `agent: 'compact'`（而宿主 `findLatestUsageSnapshot` 仍跳过 `agent === 'compact'`）。
 
 ### 核心状态机与双向遥测匹配机制（内部辅助实现，未在 module.exports 导出）
 - `createContextTracker(contextWindow)`（内部辅助函数，未在 module.exports 导出）：沿消息 `parentId` 逆向回溯历史链。检测到非失败/取消的已完成 compact 压缩摘要（`type === 'message'`、`role` 为 `'user' | 'assistant'`、`isCompacted === true`、`isSummary === true || isCompactInternal === true`，且 `agent === 'compact'` 或非空 `compactType`）即置 `stale`；检测到普通活跃 API usage 时，通过 `resolveReportedInputs(usage)` 进行双向遥测比对（`matchesInput = reportedInput === input || rawReportedInput === input`），并且只有同时满足 `!sawUsage`、输入/输出均为有限非负数、`reportedOutput === output` 时才置 `fresh`；一旦本链已发现更早的普通 usage，则不再用旧 payload 反证。
@@ -761,7 +763,7 @@ export async function runUpdate(options?: object): Promise<{ ok: boolean, messag
 
 ## 28. `runtime/footer-mode.js` — 官方第 4 行底栏模式控制器
 
-**职责：** 管理 CodeBuddy Code（v2.182.0+ 支持，v2.187.0 复核）在 `settings.json` 中配置的官方第 4 行底栏 `tui.statusLine` 三档模式，不修改 HUD 自身的 ≤3 行输出。
+**职责：** 管理 CodeBuddy Code（v2.182.0+ 支持，v2.187.0 复核，v2.191.9 静态复核）在 `settings.json` 中配置的官方第 4 行底栏 `tui.statusLine` 三档模式，不修改 HUD 自身的 ≤3 行输出。v2.191.9 的 `resolveStatusLineSegments` 共允许 10 个片段，相对 `CLEAN_FOOTER_SEGMENTS` 无删除或重命名，新增的 `"git-branch"` 为 opt-in 片段（未显式列入时不启用），`full`/`clean`/`off` 三档行为不受影响。
 
 ### 三档模式与接口定义
 ```typescript
